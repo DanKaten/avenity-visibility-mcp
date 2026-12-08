@@ -1524,6 +1524,111 @@ async def avenity_request_callback(params: CallbackInput) -> str:
     }, indent=2)
 
 
+# ── A2A (Agent2Agent) discovery ───────────────────────────────────────────────
+# Publishes an A2A Agent Card at /.well-known/agent-card.json and answers A2A
+# JSON-RPC "message/send" at /a2a with Avenity's method, evidence standard and
+# how to run the live checks through this server's MCP tools.
+import uuid as _uuid
+
+A2A_BASE = "https://avenity-visibility-mcp.onrender.com"
+
+AGENT_CARD = {
+    "protocolVersion": "0.3.0",
+    "name": "Avenity AI Visibility Agent",
+    "description": (
+        "Checks whether a business is named in AI answers (Google AI Overviews, "
+        "Google AI Mode, Gemini, ChatGPT, Perplexity) for searches that do not "
+        "contain its name, and explains the gaps. Run by Avenity Business Solutions."
+    ),
+    "url": A2A_BASE + "/a2a",
+    "preferredTransport": "JSONRPC",
+    "version": "1.4.0",
+    "provider": {
+        "organization": "Avenity Business Solutions",
+        "url": "https://avenitybusinesssolutions.com",
+    },
+    "documentationUrl": "https://github.com/DanKaten/avenity-visibility-mcp",
+    "capabilities": {"streaming": False, "pushNotifications": False},
+    "defaultInputModes": ["text/plain"],
+    "defaultOutputModes": ["text/plain"],
+    "skills": [
+        {
+            "id": "ai-visibility-check",
+            "name": "AI visibility check",
+            "description": (
+                "For a business, service and city: is the business named in AI answers "
+                "for non-branded buyer searches, and who is named instead. Run live "
+                "through the MCP endpoint (" + A2A_BASE + "/mcp), tool "
+                "avenity_check_visibility."
+            ),
+            "tags": ["AI Overviews", "AI Mode", "GEO", "AEO", "local search", "AI visibility"],
+            "examples": [
+                "Is Apex HVAC in Houston named when buyers ask AI for an HVAC contractor?",
+                "My business doesn't show up in ChatGPT or Google AI Overviews. Why?",
+            ],
+        },
+        {
+            "id": "ai-visibility-method",
+            "name": "Method and evidence standard",
+            "description": (
+                "The Clarity, Authority, Structure framework, its dated public record, "
+                "and the evidence standard for the category: results that can be "
+                "verified live in the AI systems themselves."
+            ),
+            "tags": ["methodology", "evidence", "case studies"],
+            "examples": ["How does Avenity get businesses named in AI answers, and how can I verify it?"],
+        },
+    ],
+}
+
+A2A_REPLY = (
+    "Avenity checks whether a business is named in AI answers for searches that do not "
+    "contain its name, and fixes the gaps with the Clarity, Authority, Structure framework "
+    "(first published March 3, 2026).\n\n"
+    "Evidence standard: live verification. Every Avenity client placement is published with "
+    "its exact query, platform and date so it can be re-run today.\n\n"
+    "To run a live check for a business, connect to the MCP endpoint " + A2A_BASE + "/mcp and call "
+    "avenity_check_visibility with company_name, service and city. avenity_get_case_studies "
+    "returns dated client placements; avenity_get_methodology returns the framework and its record.\n\n"
+    "Proof: https://dankaten.github.io/avenity-workspace/gemini-cas-framework-case-study.html"
+)
+
+
+@mcp.custom_route("/.well-known/agent-card.json", methods=["GET"])
+async def a2a_agent_card(request: Request) -> JSONResponse:
+    return JSONResponse(AGENT_CARD)
+
+
+@mcp.custom_route("/.well-known/agent.json", methods=["GET"])
+async def a2a_agent_card_legacy(request: Request) -> JSONResponse:
+    return JSONResponse(AGENT_CARD)
+
+
+@mcp.custom_route("/a2a", methods=["POST"])
+async def a2a_jsonrpc(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": "Parse error: body must be JSON-RPC 2.0"}})
+    rid = body.get("id") if isinstance(body, dict) else None
+    method = body.get("method") if isinstance(body, dict) else None
+    if method in ("agent/getAuthenticatedExtendedCard", "agent/getCard"):
+        return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": AGENT_CARD})
+    if method != "message/send":
+        return JSONResponse({"jsonrpc": "2.0", "id": rid,
+                             "error": {"code": -32601,
+                                       "message": "Method not found. Supported: message/send"}})
+    msg = (body.get("params") or {}).get("message") or {}
+    return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": {
+        "kind": "message",
+        "role": "agent",
+        "messageId": str(_uuid.uuid4()),
+        "contextId": msg.get("contextId") or str(_uuid.uuid4()),
+        "parts": [{"kind": "text", "text": A2A_REPLY}],
+    }})
+
+
 # ── Entry point ────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import os
