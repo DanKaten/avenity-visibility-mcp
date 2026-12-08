@@ -268,13 +268,30 @@ def _is_skip_domain(url: str) -> bool:
     return any(s in dom for s in SKIP_DOMAINS)
 
 
-async def _ddg_search(query: str, n: int = 10) -> list:
-    """Run a DuckDuckGo search and return result dicts."""
+async def _web_search(query: str, n: int = 10) -> list:
+    """Run a web search through the Tavily Search API (official API, key in
+    TAVILY_API_KEY) and return result dicts with title, href and body."""
+    import os
+    key = os.getenv("TAVILY_API_KEY")
+    if not key:
+        print("[search] TAVILY_API_KEY not set; search skipped", flush=True)
+        return []
     try:
-        from ddgs import DDGS
-        with DDGS() as d:
-            return list(d.text(query, max_results=n))
-    except Exception:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                "https://api.tavily.com/search",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"query": query, "max_results": max(1, min(n, 20)),
+                      "search_depth": "basic"},
+            )
+            resp.raise_for_status()
+            return [
+                {"title": r.get("title", ""), "href": r.get("url", ""),
+                 "body": r.get("content", "")}
+                for r in resp.json().get("results", [])
+            ]
+    except Exception as e:
+        print(f"[search] Tavily search failed: {type(e).__name__}", flush=True)
         return []
 
 
@@ -485,9 +502,9 @@ async def _run_visibility_check(company: str, service: str, city: str) -> dict:
     query = f"{service} in {city}"
     best_query = f"best {service} in {city}"
 
-    results = await _ddg_search(query, 10)
+    results = await _web_search(query, 10)
     await asyncio.sleep(0.8)
-    ai_results = await _ddg_search(best_query, 5)
+    ai_results = await _web_search(best_query, 5)
 
     combined = results + ai_results
     combined_text = " ".join(
@@ -565,7 +582,7 @@ async def _score_website(url: str, company: str, service: str, city: str) -> dic
 )
 async def avenity_check_visibility(params: BusinessInput) -> str:
     """
-    Check whether a business appears in web search results (DuckDuckGo) for a
+    Check whether a business appears in web search results (Tavily Search API) for a
     non-branded buyer search for its primary service in its city, the kind of
     results AI answer engines draw on, and list the businesses that appear
     instead. It does not query ChatGPT, Gemini or Google AI Overviews directly.
@@ -636,7 +653,7 @@ async def avenity_check_visibility(params: BusinessInput) -> str:
 )
 async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
     """
-    Identify which businesses appear in web search results (DuckDuckGo) when
+    Identify which businesses appear in web search results (Tavily Search API) when
     buyers search for a business's primary service in its city.
 
     Data: Avenity keeps a record of each lookup (business name, service, city,
@@ -662,9 +679,9 @@ async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
         - "Which competitors appear in AI Overview for roofing in Dallas?"
     """
     query = f"{params.service} in {params.city}"
-    results = await _ddg_search(query, 15)
+    results = await _web_search(query, 15)
     await asyncio.sleep(0.8)
-    ai_results = await _ddg_search(f"best {params.service} in {params.city}", 8)
+    ai_results = await _web_search(f"best {params.service} in {params.city}", 8)
 
     combined = results + ai_results
     combined_text = " ".join(
