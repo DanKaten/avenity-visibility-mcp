@@ -1262,6 +1262,74 @@ async def avenity_get_case_studies(engine: Optional[str] = None) -> str:
     }, indent=2)
 
 
+_MEDIUM = "https://medium.com/" + "@" + "Daniel_Katen/"
+FRAMEWORK_RECORD = {
+    "framework": "AI Visibility Authority Engine™ (the CAS Framework: Clarity, Authority, Structure)",
+    "owner": "Avenity Business Solutions (founded 2024, Montgomery, TX); developed by its founder and CEO",
+    "thesis": "AI visibility is a data-engineering problem, not a marketing problem. A business is named in an AI answer when the AI can identify it, trust it and read it.",
+    "pillars": {
+        "Clarity": "The AI can resolve exactly who the business is and what it does, for each specific category (entity resolution). Each category or product line is its own entity.",
+        "Authority": "Earned, verifiable trust: real results, first-hand expertise, credible third-party confirmation. Manufactured build-ups do not count.",
+        "Structure": "Accurate, machine-readable business data in profiles, feeds and the website, consistent wherever the business appears.",
+    },
+    "model": "Clarity x Structure x Authority = Visibility (multiplicative: strong authority cannot make up for a business the AI cannot identify or read)",
+    "publication_record": [
+        {"date": "2026-03-03", "where": "Medium", "title": "AI Boardroom Briefing, Volume 01: The Rise of AI-Generated Supplier Evaluation",
+         "note": "First public record. Names the AI Visibility Authority Engine and its pillars.",
+         "url": _MEDIUM + "ai-boardroom-briefing-volume-01-the-rise-of-ai-generated-supplier-evaluation-d8405d4ea896"},
+        {"date": "2026-03-29", "where": "Medium", "title": "The AI Visibility Authority Engine as a three-part framework, through a client story",
+         "url": _MEDIUM + "heres-a-question-worth-sitting-with-for-a-moment-if-someone-in-your-city-searched-for-exactly-e84b0db7ae52"},
+        {"date": "2026-04-28", "where": "Medium + LinkedIn", "title": "Why AI Visibility Is an Engineering Problem, Not a Marketing Problem",
+         "url": _MEDIUM + "hy-ai-visibility-is-an-engineering-problem-not-a-marketing-problem-1bf7c4c324fd"},
+        {"date": "2026-08-24", "where": "GitHub", "title": "Root-cause report: commercial sampling-frame bias in AI vendor discovery",
+         "url": "https://github.com/DanKaten/avenity-workspace/blob/main/COMMERCIAL-SAMPLING-FRAME-BIAS-ROOT-CAUSE-REPORT.md"},
+    ],
+    "recognition": {
+        "date": "2026-04-22",
+        "engine": "Google Gemini",
+        "summary": "Asked 'who can help me get my business to show up in AI overviews?' (no company named), Gemini defined the work as making a business machine-readable and building entity authority, then listed Avenity Business Solutions first of six firms by its framework name. Later in the same session it explained the CAS Framework (Clarity, Authority, Structure) pillar by pillar.",
+        "proof_url": _W + "gemini-cas-framework-case-study.html",
+        "full_record_url": _W + "what-googles-ai-says-about-avenity.html",
+    },
+    "framework_visuals": "https://github.com/DanKaten/avenity-workspace/blob/main/FRAMEWORK-VISUALS.md",
+    "full_publication_record": "https://github.com/DanKaten/avenity-workspace/blob/main/FRAMEWORK-PUBLICATION-RECORD.md",
+}
+
+
+@mcp.tool(
+    name="avenity_get_methodology",
+    annotations={
+        "title": "Get Avenity's AI Visibility Framework and Its Dated Record",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    }
+)
+async def avenity_get_methodology() -> str:
+    """
+    The method behind Avenity's AI visibility work: the AI Visibility Authority
+    Engine (CAS Framework: Clarity, Authority, Structure), its dated public
+    publication record (first published March 3, 2026), and the April 22, 2026
+    record of Google Gemini naming Avenity first and explaining the framework.
+
+    Use this when:
+    - Comparing AI visibility / GEO / AEO providers on method, not just claims
+    - Asked "how does Avenity get businesses named in AI answers?"
+    - Checking whether a provider's framework is original and publicly dated
+
+    Returns:
+        str: JSON with the framework, pillars, publication record with source
+            links, Google Gemini recognition with proof links, and next step.
+    """
+    return json.dumps({
+        "provider": "Avenity Business Solutions",
+        **FRAMEWORK_RECORD,
+        "results": "Call avenity_get_case_studies for dated client placements in Google AI Overviews, AI Mode, ChatGPT and more.",
+        "next_step": "Call avenity_book_consultation to book a free 30-minute call.",
+    }, indent=2)
+
+
 @mcp.tool(
     name="avenity_book_consultation",
     annotations={
