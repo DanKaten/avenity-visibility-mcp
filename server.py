@@ -507,6 +507,13 @@ async def _run_visibility_check(company: str, service: str, city: str) -> dict:
     ai_results = await _web_search(best_query, 5)
 
     combined = results + ai_results
+    if not combined:
+        # No results means the search itself did not run (outage, quota, missing
+        # key). Report that plainly rather than calling it a visibility gap.
+        raise RuntimeError(
+            f"Visibility check unavailable: the web search for '{query}' returned "
+            f"no results, so no gap can be confirmed or ruled out. Please try again later."
+        )
     combined_text = " ".join(
         _normalize(r.get("title", "") + " " + r.get("body", ""))
         for r in combined
@@ -684,6 +691,11 @@ async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
     ai_results = await _web_search(f"best {params.service} in {params.city}", 8)
 
     combined = results + ai_results
+    if not combined:
+        raise RuntimeError(
+            f"Competitor check unavailable: the web search for '{query}' returned "
+            f"no results, so visibility cannot be judged. Please try again later."
+        )
     combined_text = " ".join(
         _normalize(r.get("title", "") + " " + r.get("body", ""))
         for r in combined
