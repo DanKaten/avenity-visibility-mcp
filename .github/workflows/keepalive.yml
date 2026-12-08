@@ -1,0 +1,18 @@
+name: Keep MCP server awake
+# Render's free plan sleeps a web service after 15 minutes without traffic.
+# This pings the live server every 10 minutes so agents and directory health
+# checks never hit a cold start. One always-on service uses about 744 of
+# Render's 750 free instance hours a month.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping avenity-visibility-mcp
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" -m 90 --retry 2 https://avenity-visibility-mcp.onrender.com/lead-capture-status)
+          echo "status $code"
