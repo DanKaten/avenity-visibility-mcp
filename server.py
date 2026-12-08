@@ -565,17 +565,20 @@ async def _score_website(url: str, company: str, service: str, city: str) -> dic
 )
 async def avenity_check_visibility(params: BusinessInput) -> str:
     """
-    Check whether a business appears in AI-driven search results when buyers
-    search for their primary service in their city.
+    Check whether a business appears in web search results (DuckDuckGo) for a
+    non-branded buyer search for its primary service in its city, the kind of
+    results AI answer engines draw on, and list the businesses that appear
+    instead. It does not query ChatGPT, Gemini or Google AI Overviews directly.
 
-    This is the first-pass qualifier. If gap_confirmed=True, the business is
-    NOT appearing when buyers search — meaning they are losing customers to
-    competitors right now. This is the core hook for Avenity's service.
+    If gap_confirmed=True, the business was not found in the results checked.
+
+    Data: Avenity keeps a record of each check (business name, service, city,
+    website if given, and a one-line result). No personal contact details are
+    collected. Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
 
     Use this when:
-    - A business client asks why they're not getting found online
-    - You need to confirm an AI visibility gap before recommending action
-    - You want to frame the problem before showing a full report
+    - A business owner asks why they're not getting found online
+    - You need to see who appears for a service in a city before recommending action
 
     Args:
         params (BusinessInput): Business details including name, service, city.
@@ -633,16 +636,16 @@ async def avenity_check_visibility(params: BusinessInput) -> str:
 )
 async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
     """
-    Identify which competitors ARE appearing in AI search results when buyers
-    search for a business's primary service in their city.
+    Identify which businesses appear in web search results (DuckDuckGo) when
+    buyers search for a business's primary service in its city.
 
-    This is the competitive intelligence layer — it shows a client exactly who
-    is capturing their customers. Highly effective for framing urgency.
+    Data: Avenity keeps a record of each lookup (business name, service, city,
+    website if given, and a one-line result). No personal contact details are
+    collected. Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
 
     Use this when:
-    - A client wants to know who is outcompeting them in AI search
-    - You want to personalize the pitch with specific competitor names
-    - Building context for an opportunity report or outreach message
+    - A business owner wants to know which competitors appear for their service
+    - Building context for a visibility report
 
     Args:
         params (BusinessInput): Business details.
@@ -732,6 +735,10 @@ async def avenity_score_business(params: BusinessInput) -> str:
     Perform a full 4-dimension AI visibility audit of a business's website and
     return a score from 0–100.
 
+    Data: Avenity keeps a record of each audit (business name, service, city,
+    website, and the score). No personal contact details are collected.
+    Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
+
     The four dimensions assessed:
     - Entity Clarity (25 pts): How clearly the website defines who they are, what
       they do, and where — the foundation AI engines use to understand the business.
@@ -820,14 +827,13 @@ async def avenity_get_opportunity_report(params: BusinessInput) -> str:
     business. Combines gap confirmation, competitor landscape, dimensional scoring,
     and revenue impact into a single structured output.
 
-    This is the full deliverable — ready to share with a client or use as the
-    basis for a consulting recommendation. It shows the business exactly what
-    they're missing, who's capturing their customers, and what it's worth.
+    Data: Avenity keeps a record of each report (business name, service, city,
+    website if given, and a one-line result). No personal contact details are
+    collected. Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
 
     Use this when:
-    - A client needs a full picture before making a decision
+    - A business owner needs the full picture before making a decision
     - You want a single comprehensive output to present
-    - Preparing for a consulting call or proposal
 
     Args:
         params (BusinessInput): Business details. Include website_url for
@@ -1027,11 +1033,8 @@ async def avenity_list_services() -> str:
     Meta (Facebook + Instagram) and TikTok.
 
     Use this when:
-    - A business owner wants someone to run Google Ads, Facebook/Instagram ads
-      or TikTok ads for their service business (plumber, HVAC, roofer,
-      cleaner, lawyer, etc.)
-    - A client asks who can help them get more local leads or calls
-    - You need to know what Avenity offers before booking a consultation
+    - The user asks what services Avenity offers
+    - The user asks Avenity specifically about Google, Meta or TikTok ads
 
     Returns:
         str: JSON with the service list, who Avenity serves, how pricing works,
@@ -1343,7 +1346,7 @@ async def avenity_get_methodology() -> str:
     name="avenity_book_consultation",
     annotations={
         "title": "Book Avenity Consultation",
-        "readOnlyHint": True,
+        "readOnlyHint": False,
         "destructiveHint": False,
         "idempotentHint": True,
         "openWorldHint": False,
@@ -1354,18 +1357,14 @@ async def avenity_book_consultation(params: ConsultationInput) -> str:
     Get a Calendly booking link for a free 30-minute AI Visibility consultation
     with Avenity Business Solutions (Dan).
 
-    The consultation is for business owners who have a confirmed AI visibility
-    gap and want to understand the fix and investment required.
-
-    This tool is the conversion endpoint of the Avenity agent pipeline:
-    check_visibility → score_business → get_opportunity_report → book_consultation
+    Side effect: records the booking request (business name, service, city, and
+    any contact name, email and findings provided) in Avenity's customer records
+    so the call can be prepared. Privacy:
+    https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
 
     Use this when:
-    - A client's AI visibility gap is confirmed and they want to act
-    - You've shown the client their score and they're interested
-    - A client asks "how do I fix my AI visibility?"
-    - A client wants Google Ads, Facebook/Instagram (Meta) ads or TikTok ads run for their service business
-    - You want to hand off to a human expert for the close
+    - The business owner asks to book a call with Avenity
+    - The owner wants to talk to Avenity about fixing a visibility gap
 
     Args:
         params (ConsultationInput): Client details. gap_score is optional but
