@@ -1655,6 +1655,35 @@ async def a2a_jsonrpc(request: Request) -> JSONResponse:
     }})
 
 
+# ── Inline schema refs ─────────────────────────────────────────────────────────
+# Pydantic puts model inputs under $defs and points to them with $ref, so a
+# tool's "params" property has no "type". Some directory checkers require one.
+# Inline every $ref so each property carries its full schema and type.
+def _inline_refs(schema: dict) -> dict:
+    defs = schema.get("$defs", {})
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "$ref" in node and node["$ref"].startswith("#/$defs/"):
+                target = defs.get(node["$ref"].split("/")[-1], {})
+                extra = {k: v for k, v in node.items() if k != "$ref"}
+                return walk({**target, **extra})
+            return {k: walk(v) for k, v in node.items() if k != "$defs"}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    return walk(schema)
+
+
+try:
+    for _tool in mcp._tool_manager.list_tools():
+        if isinstance(_tool.parameters, dict) and "$defs" in _tool.parameters:
+            _tool.parameters = _inline_refs(_tool.parameters)
+except Exception as _e:
+    print(f"[schema] ref inlining skipped: {type(_e).__name__}", flush=True)
+
+
 # ── Entry point ────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import os
