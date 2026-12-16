@@ -1025,7 +1025,7 @@ SERVICES = {
         {
             "name": "AI visibility engineering",
             "covers": "Entity, schema and content work so ChatGPT, Gemini, Perplexity and Google AI Overviews / AI Mode name the business for the non-branded service + location searches it wants.",
-            "proof": "22 dated non-branded placements across 6 clients; call avenity_get_case_studies.",
+            "proof": "30 dated non-branded placements across 7 clients and 5 AI platforms; call avenity_get_case_studies.",
         },
         {
             "name": "Google Ads for service businesses",
@@ -1097,6 +1097,8 @@ _RADIATE = _W + "Radiate_Coalition_AI_Visibility_Case_Study.html"
 _RETENTION = _W + "CHATGPT-PLACEMENT-RETENTION-OCTOBER-2026.html"
 _BATTLEFIELD = "https://avenitybusinesssolutions.com/case-studies/battlefield/"
 _DEWBERRY = "https://avenitybusinesssolutions.com/case-studies/dewberry-farm/"
+_DEWBERRY_AUDIT = _W + "Dewberry_Farm_AI_Visibility_Audit.html"
+_SBR = _W + "simply-better-roofing-case-study.html"
 
 _G_RECHECK = "2026-11-22"
 _G_NOTE = "Re-run in Google, signed-in browser, Montgomery County TX."
@@ -1129,6 +1131,18 @@ CASE_STUDIES = [
              "latest_check": _chk("2026-10-13", "ChatGPT", True, _CG_NOTE)},
             {"engine": "Perplexity", "query": "security guards in conroe texas",
              "first_placed": "2026-04-27", "how_named": "Named in list",
+             "latest_check": None},
+            {"engine": "ChatGPT", "query": "private security company in conroe texas",
+             "first_placed": "2026-04 (late)", "how_named": "#1",
+             "latest_check": None},
+            {"engine": "ChatGPT", "query": "security guard company in conroe texas",
+             "first_placed": "2026-04 (late)", "how_named": "#1",
+             "latest_check": None},
+            {"engine": "Google Gemini", "query": "private security company in conroe texas",
+             "first_placed": "2026-04 (late)", "how_named": "#1, with full entity data",
+             "latest_check": None},
+            {"engine": "Google Gemini", "query": "private security companies in conroe texas",
+             "first_placed": "2026-04 (late)", "how_named": "#1, with address, phone and license",
              "latest_check": None},
         ],
     },
@@ -1191,12 +1205,33 @@ CASE_STUDIES = [
         ],
     },
     {
+        "client": "Simply Better Roofing",
+        "category": "Roofing",
+        "market": "Franklin, TX",
+        "context": "Named #1 by Google Gemini for roofing searches in Franklin, with zero paid ads.",
+        "proof_url": _SBR,
+        "placements": [
+            {"engine": "Google Gemini", "query": "best roofing company in Franklin TX",
+             "first_placed": "2026-06", "how_named": "#1, \"Best Truly Local Option\"",
+             "latest_check": None},
+            {"engine": "Google Gemini", "query": "roofing company in Franklin TX",
+             "first_placed": "2026-06", "how_named": "#1, with contact details",
+             "latest_check": None},
+            {"engine": "Google AI Mode", "query": "need a roofer in Franklin TX",
+             "first_placed": "2026-06", "how_named": "Named in local results panel",
+             "latest_check": None},
+        ],
+    },
+    {
         "client": "Dewberry Farm",
         "category": "Family farm attraction / seasonal events",
         "market": "Houston area (Brookshire, TX)",
         "context": "Named in ChatGPT for seasonal family-activity searches across the Houston area.",
         "proof_url": _DEWBERRY,
         "placements": [
+            {"engine": "Google AI Overview", "query": "pumpkin patch Brookshire TX",
+             "first_placed": "2026-03", "how_named": "Named", "proof_url": _DEWBERRY_AUDIT,
+             "latest_check": None},
             {"engine": "ChatGPT", "query": "pumpkin patch near houston",
              "first_placed": "2026-03-26", "how_named": "Named (Big All-Day Farm Experiences)",
              "latest_check": _chk("2026-10-13", "ChatGPT", True, _CG_NOTE)},
@@ -1241,7 +1276,7 @@ CASE_STUDIES = [
 async def avenity_get_case_studies(engine: Optional[str] = None) -> str:
     """
     Proof of NON-BRANDED AI answer inclusion: Avenity clients named by Google AI
-    Overviews, Google AI Mode, ChatGPT, Perplexity and Grok for searches that do
+    Overviews, Google AI Mode, Google Gemini, ChatGPT, Perplexity and Grok for searches that do
     NOT contain the client's name (e.g. "private security companies in conroe
     texas", not "ADORA Security"). A branded search names almost any business; a
     non-branded placement means the AI chose the client over its competitors.
