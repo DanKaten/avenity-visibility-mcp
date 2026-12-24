@@ -64,6 +64,15 @@ SKIP_DOMAINS = {
     "bark.com", "expertise.com", "manta.com", "google.com", "bing.com",
     "nerdwallet.com", "angieslist.com", "houzz.com", "porch.com",
     "chamberofcommerce.com", "prnewswire.com", "businesswire.com",
+    "clutch.co", "designrush.com", "semrush.com", "upcity.com", "goodfirms.co",
+    "sortlist.com", "50pros.com", "threebestrated.com", "mapquest.com",
+    "tripadvisor.com", "reddit.com", "quora.com", "wikipedia.org", "youtube.com",
+    "tiktok.com", "x.com", "twitter.com", "pinterest.com", "nextdoor.com",
+    "indeed.com", "ziprecruiter.com", "glassdoor.com", "forbes.com", "medium.com",
+    "avvo.com", "justia.com", "findlaw.com", "superlawyers.com", "healthgrades.com",
+    "zocdoc.com", "buildzoom.com", "homeguide.com", "fixr.com", "networx.com",
+    "consumeraffairs.com", "trustpilot.com", "birdeye.com", "zoominfo.com",
+    "dnb.com", "opencorporates.com", "crunchbase.com",
 }
 
 # ── Pydantic models ────────────────────────────────────────────────────────────
@@ -265,7 +274,7 @@ def _extract_domain(url: str) -> str:
 
 def _is_skip_domain(url: str) -> bool:
     dom = _extract_domain(url)
-    return any(s in dom for s in SKIP_DOMAINS)
+    return any(dom == s or dom.endswith("." + s) for s in SKIP_DOMAINS)
 
 
 async def _web_search(query: str, n: int = 10) -> list:
@@ -323,31 +332,31 @@ def _score_entity_clarity(soup: Optional[BeautifulSoup], company: str, service: 
         score += 6
         notes.append(f"City reference ('{city}') found in title/H1.")
     else:
-        notes.append(f"City reference ('{city}') not detected in title or H1 — a key AI entity signal.")
+        notes.append(f"City reference ('{city}') not found in the title or H1.")
 
     # Service in title/H1 (+6)
     svc_words = set(service.lower().split()) - {"company", "contractor", "services", "solutions"}
     svc_hit = any(w in title or any(w in h for h in h1s) for w in svc_words)
     if svc_hit:
         score += 6
-        notes.append("Primary service is clearly stated in title/H1.")
+        notes.append("A word from the service name was found in the title or H1.")
     else:
-        notes.append("Primary service category is not prominently stated in title or H1.")
+        notes.append("No word from the service name was found in the title or H1.")
 
     # Clear business description paragraph (+7)
     if len(text) > 400:
         score += 7
-        notes.append("Homepage content provides substantive business description.")
+        notes.append("The page has more than 400 characters of text.")
     else:
-        notes.append("Homepage content is thin — AI engines need more text to understand entity context.")
+        notes.append("The page has 400 characters of text or less.")
 
     # NAP (address/phone visible) (+6)
     phone_pattern = re.compile(r"\d{3}[-.\s]\d{3}[-.\s]\d{4}")
     if phone_pattern.search(soup.get_text()):
         score += 6
-        notes.append("Phone number is publicly visible — supports NAP consistency signals.")
+        notes.append("A phone number was found.")
     else:
-        notes.append("Phone number not detected on homepage — a missing NAP signal.")
+        notes.append("No phone number was found.")
 
     return {"score": min(score, 25), "notes": " ".join(notes)}
 
@@ -365,18 +374,18 @@ def _score_schema(soup: Optional[BeautifulSoup]) -> dict:
     has_jsonld = bool(soup.find("script", {"type": "application/ld+json"}))
     if has_jsonld:
         score += 10
-        notes.append("JSON-LD structured data markup was detected.")
+        notes.append("JSON-LD structured data was found.")
         # LocalBusiness specifically (+5)
         jsonld_text = " ".join(
             t.get_text() for t in soup.find_all("script", {"type": "application/ld+json"})
         )
         if "localbusiness" in jsonld_text.lower() or "organization" in jsonld_text.lower():
             score += 5
-            notes.append("LocalBusiness or Organization schema type identified.")
+            notes.append("It includes a LocalBusiness or Organization type.")
         else:
-            notes.append("Schema present but LocalBusiness type not confirmed — specific type strengthens AI entity recognition.")
+            notes.append("No LocalBusiness or Organization type was found in it.")
     else:
-        notes.append("No JSON-LD structured data detected — this is the highest-impact schema gap for AI search.")
+        notes.append("No JSON-LD structured data was found.")
 
     # Meta description present (+5)
     meta = soup.find("meta", {"name": "description"})
@@ -409,23 +418,23 @@ def _score_authority(soup: Optional[BeautifulSoup]) -> dict:
     if match:
         count = int(match.group(1))
         score += 8
-        notes.append(f"{count} publicly listed reviews detected on or linked from website.")
+        notes.append(f"The page mentions {count} reviews or ratings.")
         if count >= 50:
             score += 5
-            notes.append("Review volume is strong (50+), a positive authority signal.")
+            notes.append("That is 50 or more.")
         elif count >= 20:
             score += 3
-            notes.append("Review volume is moderate (20+).")
+            notes.append("That is 20 or more.")
     else:
-        notes.append("Review count not detected on website — embedding or linking review counts helps AI engines read social proof signals.")
+        notes.append("No review count was found on the page.")
 
     # Star rating visible (+5)
     star_pattern = re.compile(r"(\d+\.?\d*)\s*(out of\s*5|\/\s*5|stars?)", re.I)
     if star_pattern.search(text):
         score += 5
-        notes.append("Star rating is publicly visible.")
+        notes.append("A star rating was found.")
     else:
-        notes.append("Star rating not detected on homepage.")
+        notes.append("No star rating was found.")
 
     # Third-party platform links (+4)
     page_str = str(soup).lower()
@@ -452,9 +461,9 @@ def _score_content_depth(soup: Optional[BeautifulSoup]) -> dict:
     has_faq = bool(re.search(r"faq|frequently asked|common questions", page_str, re.I))
     if has_faq:
         score += 8
-        notes.append("FAQ-format content detected — this is a direct AI answer-generation signal.")
+        notes.append("An FAQ was found.")
     else:
-        notes.append("No FAQ content detected. FAQ sections are among the highest-value content additions for AI search visibility.")
+        notes.append("No FAQ was found.")
 
     # Multiple service pages (internal links to service pages) (+7)
     links = [a.get("href", "") for a in soup.find_all("a", href=True)]
@@ -463,28 +472,28 @@ def _score_content_depth(soup: Optional[BeautifulSoup]) -> dict:
     ])]
     if len(service_links) >= 3:
         score += 7
-        notes.append(f"{len(service_links)} service-related internal links detected — strong content depth signal.")
+        notes.append(f"{len(service_links)} links to service pages were found.")
     elif len(service_links) >= 1:
         score += 3
-        notes.append(f"{len(service_links)} service page link(s) detected — expanding service coverage strengthens AI visibility.")
+        notes.append(f"{len(service_links)} link(s) to service pages were found.")
     else:
-        notes.append("No distinct service sub-pages detected. Dedicated service pages help AI engines surface specific answers.")
+        notes.append("No links to service pages were found.")
 
     # Word count / content richness (+6)
     word_count = len(text.split())
     if word_count >= 600:
         score += 6
-        notes.append(f"Page content is substantial ({word_count} words estimated).")
+        notes.append(f"The page has {word_count} words.")
     elif word_count >= 300:
         score += 3
-        notes.append(f"Page content is moderate ({word_count} words estimated).")
+        notes.append(f"The page has {word_count} words.")
     else:
-        notes.append(f"Page content is limited ({word_count} words estimated) — AI engines prefer richer context.")
+        notes.append(f"The page has {word_count} words.")
 
     # Location/area pages (+4)
     if any(k in page_str for k in ["service area", "areas we serve", "locations we"]):
         score += 4
-        notes.append("Service area content detected — supports geographic AI visibility.")
+        notes.append("Service area wording was found.")
 
     return {"score": min(score, 25), "notes": " ".join(notes)}
 
@@ -497,63 +506,336 @@ def _score_label(score: int) -> str:
     return "Early Stage"
 
 
-async def _run_visibility_check(company: str, service: str, city: str) -> dict:
-    """Core: check if company appears in AI Overview results for buyer query."""
-    query = f"{service} in {city}"
-    best_query = f"best {service} in {city}"
+# Words that do not identify a business on their own.
+_LEGAL = {"llc", "llp", "lp", "inc", "pllc", "pc", "co", "corp", "ltd", "incorporated",
+          "corporation", "company", "the"}
+_PLACEHOLDER = {"test", "testing", "tester", "example", "sample", "demo", "dummy", "foo", "bar",
+                "asdf", "qwerty", "abc", "xyz", "none", "null", "na", "unknown", "placeholder"}
+_GENERIC = {"test", "testing", "tester", "example", "sample", "demo", "dummy", "foo", "bar",
+            "asdf", "abc", "xyz", "none", "null", "na", "unknown", "business", "my", "your",
+            "name", "services", "service", "solutions", "group", "contractor", "contractors",
+            "firm", "agency", "professional", "local", "best", "and", "of", "for", "a"}
+# Titles of articles, rankings and directory pages, which are not businesses.
+_LIST_TITLE = re.compile(
+    r"\b(best|top|\d+\s+(best|top)|near me|near you|how to|guide|what is|vs|versus|cost of|"
+    r"prices?|directory|list of|compare|reviews of|jobs|hiring|find (a|an|the)|find local)\b", re.I)
+_ORG_HINT = ("organization", "business", "contractor", "service", "store", "attorney", "dentist",
+             "plumber", "electrician", "corporation", "agency", "repair", "restaurant", "medical",
+             "physician", "legal", "accounting", "insurance", "realestate", "locksmith", "mover")
 
-    results = await _web_search(query, 10)
+
+_FILLER = ("private|professional|commercial|residential|general|custom|certified|local|home|"
+           "family|business|service|services|solutions")
+
+
+def _flat(text: str) -> str:
+    """Normalize for name matching: 'Bob's Air & Heat, LLC' -> 'bobs air heat'."""
+    words = _normalize(re.sub(r"['\u2019]", "", text or "")).split()
+    return " ".join("tx" if w == "texas" else w for w in words if w not in _LEGAL and w != "and")
+
+
+def _core_name(company: str) -> str:
+    """Business name without legal endings, normalized for matching."""
+    return _flat(company)
+
+
+def _is_placeholder(company: str) -> bool:
+    """True for made-up entries such as 'test' or 'example business'."""
+    words = _core_name(company).split()
+    return not words or (any(w in _PLACEHOLDER for w in words)
+                         and all(w in _PLACEHOLDER | _GENERIC for w in words))
+
+
+def _is_distinctive(company: str, service: str, city: str) -> bool:
+    """False when every word is ordinary for the trade or town ('Conroe Roofing'). Such a
+    name can turn up in any article, so only its website or domain counts as a match."""
+    ordinary = set()
+    for w in _GENERIC | set(_normalize(service).split()) | set(_normalize(city).split()):
+        ordinary |= {w, w + "s", w.rstrip("s"), re.sub(r"(er|ers|ing)$", "", w)}
+    return any(w not in ordinary and re.sub(r"(er|ers|ing)$", "", w) not in ordinary
+               for w in _core_name(company).split())
+
+
+def _name_in(company: str, text: str) -> bool:
+    """True only when the name appears together, in order. One describing word is
+    allowed in between, so 'ADORA Security' matches 'ADORA Private Security' but
+    'Apex HVAC' does not match 'Apex Roofing HVAC'."""
+    words = _core_name(company).split()
+    if not words:
+        return False
+    return bool(re.search(r"\b" + (r"(?: (?:" + _FILLER + r"))? ").join(map(re.escape, words)) + r"\b", _flat(text)))
+
+
+def _name_in_domain(company: str, url: str) -> bool:
+    core = _core_name(company).replace(" ", "")
+    return len(core) >= 6 and core in re.sub(r"[^a-z0-9]", "", _extract_domain(url).rsplit(".", 1)[0])
+
+
+def _full_url(url: str) -> str:
+    return url if re.match(r"^https?://", url, re.I) else "https://" + url
+
+
+def _is_result_for(params: "BusinessInput", r: dict) -> bool:
+    """Is this search result about the business itself?"""
+    href, c = r.get("href", ""), params.company_name
+    if params.website_url and _extract_domain(_full_url(params.website_url)) == _extract_domain(href):
+        return True
+    if _name_in_domain(c, href):
+        return True
+    return (_is_distinctive(c, params.service, params.city)
+            and _name_in(c, r.get("title", "") + " . " + r.get("body", "")))
+
+
+def _ld_nodes(data):
+    if isinstance(data, list):
+        for d in data:
+            yield from _ld_nodes(d)
+    elif isinstance(data, dict):
+        yield data
+        if "@graph" in data:
+            yield from _ld_nodes(data["@graph"])
+
+
+def _site_business_name(soup: Optional[BeautifulSoup], url: str) -> Optional[str]:
+    """The name a website gives itself. None when it cannot be tied to the domain."""
+    if soup is None:
+        return None
+    names = []
+    for tag in soup.find_all("script", {"type": "application/ld+json"}):
+        try:
+            data = json.loads(tag.string or tag.get_text() or "")
+        except Exception:
+            continue
+        for node in _ld_nodes(data):
+            types = node.get("@type", "")
+            types = " ".join(map(str, types)) if isinstance(types, list) else str(types)
+            if isinstance(node.get("name"), str) and any(h in types.lower() for h in _ORG_HINT):
+                names.append(node["name"])
+    og = soup.find("meta", {"property": "og:site_name"})
+    if og and og.get("content"):
+        names.append(og["content"])
+    title = soup.find("title")
+    if title:
+        names += re.split(r"\s*[|–—:•»]\s*|\s+-\s+", title.get_text())
+    dom = re.sub(r"[^a-z0-9]", "", _extract_domain(url).rsplit(".", 1)[0])
+    best, best_fit = None, 0.0
+    for n in names:
+        n = re.sub(r"\s+", " ", n).strip()
+        words = _core_name(n).split()
+        if not (2 < len(n) <= 60) or not words or _LIST_TITLE.search(n):
+            continue
+        initials = "".join(w[0] for w in _core_name(n).split())
+        hits = sum(len(w) for w in words if w in dom)
+        if hits >= max(4, len(dom) * 0.4):
+            # Prefer the name that both covers the domain and has few extra words.
+            fit = hits / len(dom) + hits / sum(len(w) for w in words)
+        elif len(initials) >= 3 and dom.startswith(initials):
+            fit = 0.5
+        else:
+            continue
+        if fit > best_fit:
+            best, best_fit = n, fit
+    return best
+
+
+_PHONE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]{0,2}([2-9]\d{2})[-.\s](\d{4})(?!\d)")
+# Words in a service request that say nothing about the trade.
+_TRADE_FILLER = _GENERIC | {"company", "companies", "contractor", "contractors", "agency",
+                            "agencies", "firm", "firms", "near", "in", "the", "llc", "ai"}
+
+
+def _stem(w: str) -> str:
+    for end in ("ers", "ing", "ies", "er", "es", "s", "y"):
+        if w.endswith(end) and len(w) - len(end) >= 3:
+            return w[: -len(end)]
+    return w
+
+
+# Different words customers and companies use for the same trade.
+_SAME_TRADE = [
+    {"electrician", "electricians", "electrical", "electric"},
+    {"lawyer", "lawyers", "attorney", "attorneys"},
+    {"cpa", "cpas", "accountant", "accountants", "accounting"},
+    {"hvac", "ac", "air conditioning", "heating", "cooling"},
+    {"dentist", "dentists", "dental", "dentistry"},
+    {"plumber", "plumbers", "plumbing"}, {"roofer", "roofers", "roofing", "roof", "roofs"},
+    {"realtor", "realtors", "real estate"}, {"chiropractor", "chiropractors", "chiropractic"},
+    {"janitorial", "janitor", "commercial cleaning", "office cleaning"},
+    {"landscaper", "landscapers", "landscaping", "lawn care"},
+    {"exterminator", "exterminators", "pest control"},
+    {"veterinarian", "veterinarians", "veterinary", "vet", "animal hospital"},
+]
+
+
+def _trade_match(service: str, text: str) -> bool:
+    """Does the text talk about this trade? 'roofer' matches 'roofing' and 'roofs'."""
+    flat = " " + " ".join(_normalize(text).split()) + " "
+    have = {_stem(w) for w in flat.split()}
+    words = [w for w in _normalize(service).split() if w not in _TRADE_FILLER] or _normalize(service).split()
+
+    def said(w: str) -> bool:
+        if _stem(w) in have:
+            return True
+        return any(w in group and any(f" {x} " in flat for x in group) for group in _SAME_TRADE)
+
+    return bool(words) and all(said(w) for w in words)
+
+
+async def _find_competitors(results: list, params: "BusinessInput", limit: int = 6) -> dict:
+    """Companies in the results that prove themselves on their own website. Each one must
+    (1) give a name that fits its domain, (2) show a phone number, (3) talk about this
+    trade, and (4) mention this city. Anything short of that is counted, not named."""
+    sites, seen = [], set()
+    for r in results:
+        href = r.get("href", "")
+        dom = _extract_domain(href)
+        if (not dom or dom in seen or _is_skip_domain(href) or dom.endswith((".gov", ".edu"))
+                or _is_result_for(params, r)):
+            continue
+        seen.add(dom)
+        sites.append((f"https://{dom}/", r))
+    sites = sites[:14]
+
+    async def look(home: str, r: dict):
+        article = bool(_LIST_TITLE.search(r.get("title", ""))) or "/blog" in r["href"]
+        urls = [home] + ([] if article or r["href"].rstrip("/") == home.rstrip("/") else [r["href"]])
+        pages = [p for p in await asyncio.gather(*[_fetch_page(u, 7.0) for u in urls]) if p is not None]
+        if not pages:
+            return None
+        name = next((n for n in (_site_business_name(p, home) for p in pages) if n), None)
+        text = " ".join(p.get_text(" ", strip=True) + " "
+                        + " ".join(t.get_text() for t in p.find_all("title")) for p in pages)
+        links = " ".join(a.get("href", "")[4:] for p in pages for a in p.find_all("a", href=True)
+                         if a["href"].lower().startswith("tel:"))
+        phone = _PHONE.search(text) or re.search(r"([2-9]\d{2})\D{0,2}([2-9]\d{2})\D{0,1}(\d{4})", links)
+        if not (name and phone and _trade_match(params.service, text)
+                and f" {_normalize(params.city)} " in f" {' '.join(_normalize(text).split())} "):
+            return None
+        return {"name": name, "url": home, "phone": "-".join(phone.groups()), "came_up_at": r["href"]}
+
+    looked = await asyncio.gather(*[look(h, r) for h, r in sites])
+    found, names = [], set()
+    for c in looked:
+        if c and c["name"].lower() not in names:
+            names.add(c["name"].lower())
+            found.append(c)
+    return {"confirmed": found[:limit], "unconfirmed": sum(1 for c in looked if c is None)}
+
+
+async def _verify_business(params: "BusinessInput") -> dict:
+    """Confirm the business can be found by name before judging its visibility."""
+    c = params.company_name
+    if _is_placeholder(c):
+        return {"found": False, "reason": f"'{c}' looks like a placeholder, not a business name."}
+    if params.website_url:
+        url = _full_url(params.website_url)
+        soup = await _fetch_page(url)
+        if soup is not None and (_name_in(c, soup.get_text(" ", strip=True))
+                                 or _name_in(c, " ".join(t.get_text() for t in soup.find_all("title")))
+                                 or _name_in_domain(c, url)):
+            return {"found": True, "source": url, "location_confirmed": None}
+    results = await _web_search(f'"{c}" {params.city} {params.state}', 10)
+    if not results:
+        raise RuntimeError(
+            f"Check unavailable: the web search for '{c}' did not return results. "
+            f"Please try again later."
+        )
+    distinctive = _is_distinctive(c, params.service, params.city)
+    elsewhere = None
+    for r in results:
+        title = r.get("title", "")
+        named = _name_in_domain(c, r.get("href", "")) or (
+            distinctive and _name_in(c, title) and not _LIST_TITLE.search(title))
+        if not named:
+            continue
+        if _normalize(params.city) in _normalize(title + " " + r.get("body", "")):
+            return {"found": True, "source": r.get("href", ""), "location_confirmed": True}
+        elsewhere = elsewhere or r.get("href", "")
+    if elsewhere:
+        return {"found": True, "source": elsewhere, "location_confirmed": False}
+    return {"found": False,
+            "reason": (f"No website or listing for '{c}' turned up in this search. That does not "
+                       f"prove there is no such business.")}
+
+
+def _not_found(params: "BusinessInput", reason: str) -> dict:
+    print(f"[check] business not found: {params.company_name} / {params.city}", flush=True)
+    return {
+        "status": "business_not_found",
+        "company_name": params.company_name,
+        "reason": reason,
+        "next_step": ("Check the spelling, city and state, or add website_url. No visibility "
+                      "result or score is given for a business that cannot be found."),
+    }
+
+
+async def _run_visibility_check(params: "BusinessInput") -> dict:
+    """Core: does the business come up when a buyer searches without its name?"""
+    where = f"{params.city}, {params.state}"
+    queries = [f"{params.service} in {where}", f"best {params.service} in {where}"]
+    first = await _web_search(queries[0], 15)
     await asyncio.sleep(0.8)
-    ai_results = await _web_search(best_query, 5)
-
-    combined = results + ai_results
+    second = await _web_search(queries[1], 15)
+    combined, seen = [], set()
+    for r in first + second:
+        if r.get("href") not in seen:
+            seen.add(r.get("href"))
+            combined.append(r)
     if not combined:
         # No results means the search itself did not run (outage, quota, missing
         # key). Report that plainly rather than calling it a visibility gap.
         raise RuntimeError(
-            f"Visibility check unavailable: the web search for '{query}' returned "
+            f"Visibility check unavailable: the web search for '{queries[0]}' returned "
             f"no results, so no gap can be confirmed or ruled out. Please try again later."
         )
-    combined_text = " ".join(
-        _normalize(r.get("title", "") + " " + r.get("body", ""))
-        for r in combined
-    )
-
-    company_words = set(_normalize(company).split()) - {
-        "llc", "llp", "inc", "pllc", "co", "company", "group", "solutions",
-        "services", "the", "and", "of", "for", "consulting", "firm",
-        "associates", "partners", "professional", "contractor", "contractors"
-    }
-
-    appears = False
-    if company_words:
-        matches = sum(1 for w in company_words if w in combined_text and len(w) > 3)
-        appears = matches >= min(2, len(company_words))
-
-    # Collect competitors from top results
-    competitors = []
-    for r in combined[:6]:
-        if _is_skip_domain(r.get("href", "")):
-            continue
-        raw_title = r.get("title", "")
-        name = re.split(r"\s*[–|:]\s*|\s+-\s+|\s*\|\s*", raw_title)[0].strip()[:60]
-        if (name and len(name) > 3
-                and _normalize(company)[:8] not in _normalize(name)
-                and not name[0].islower()):
-            competitors.append(name)
-
+    where_found = [r.get("href", "") for r in combined
+                   if _is_result_for(params, r)]
+    competitors = await _find_competitors(combined, params)
     return {
-        "query": query,
-        "gap_confirmed": not appears,
-        "appears_in_ai_results": appears,
-        "competitors_appearing": list(dict.fromkeys(competitors))[:4],
+        "status": "checked",
+        "query": queries[0],
+        "queries_run": queries,
+        "checked_on": __import__("datetime").date.today().isoformat(),
+        "source": "Web search results (one run). ChatGPT, Gemini and Google AI Overviews were not queried.",
+        "gap_confirmed": not where_found,
+        "appears_in_results": bool(where_found),
+        "found_at": where_found[:5],
+        "competitors_appearing": competitors["confirmed"],
+        "competitor_rule": ("Listed only if the company's own website shows its name, a phone number, "
+                            "this service and this city."),
+        "sites_not_confirmed": competitors["unconfirmed"],
         "result_count_checked": len(combined),
     }
 
 
+async def _check(params: "BusinessInput") -> dict:
+    who = await _verify_business(params)
+    if not who["found"]:
+        return _not_found(params, who["reason"])
+    result = await _run_visibility_check(params)
+    result["business_match"] = {"found_at": who["source"], "location_confirmed": who["location_confirmed"]}
+    if who["location_confirmed"] is False:
+        result["business_match"]["note"] = (
+            f"A business with this name was found, but that page does not mention {params.city}. "
+            f"Confirm it is the right one, or add website_url.")
+    return result
+
+
+def _names(competitors: list, n: int = 6) -> str:
+    return "\n".join(c["name"] for c in competitors[:n])
+
+
 async def _score_website(url: str, company: str, service: str, city: str) -> dict:
-    """Fetch and score a business website across 4 dimensions."""
+    """Fetch and score a business website across 4 dimensions.
+    Returns no score when the site cannot be loaded."""
+    url = _full_url(url)
     soup = await _fetch_page(url)
+    if soup is None:
+        return {
+            "status": "not_scored",
+            "website_accessible": False,
+            "reason": f"{url} could not be loaded, so no score is given.",
+        }
 
     entity   = _score_entity_clarity(soup, company, service, city)
     schema   = _score_schema(soup)
@@ -563,8 +845,12 @@ async def _score_website(url: str, company: str, service: str, city: str) -> dic
     total = entity["score"] + schema["score"] + authority["score"] + content["score"]
 
     return {
+        "status": "scored",
         "total": total,
         "label": _score_label(total),
+        "page_scored": url,
+        "scored_by": ("Avenity's own checklist of what is on this one page. It is not a rating "
+                      "from Google or any AI company, and it does not predict placement."),
         "dimensions": {
             "entity_clarity":   {"score": entity["score"],    "max": 25, "notes": entity["notes"]},
             "schema_structure": {"score": schema["score"],    "max": 25, "notes": schema["notes"]},
@@ -609,10 +895,15 @@ async def avenity_check_visibility(params: BusinessInput) -> str:
 
     Returns:
         str: JSON with:
-            gap_confirmed (bool): True = business is NOT visible for this query
-            appears_in_ai_results (bool): Whether company name was detected
+            status (str): "checked", or "business_not_found" when no such business
+                can be found, in which case no result is given
+            gap_confirmed (bool): True = the business was not in the results checked
+            appears_in_results (bool): Whether the full business name or its website was found
+            found_at (list[str]): Pages where it was found
             query (str): The exact buyer search query analyzed
-            competitors_appearing (list[str]): Who IS showing up instead
+            competitors_appearing (list[dict]): Businesses that appear instead: name,
+                url, phone and the page that came up. Listed only when the company's own
+                website shows its name, a phone number, this service and this city
             result_count_checked (int): Number of results analyzed
             recommendation (str): Next suggested action for this business
 
@@ -621,30 +912,26 @@ async def avenity_check_visibility(params: BusinessInput) -> str:
         - "Is my client visible in AI search?" → call with their company details
         - "Find out if [company] has an AI visibility gap"
     """
-    result = await _run_visibility_check(
-        params.company_name, params.service, params.city
-    )
+    result = await _check(params)
+    if result["status"] != "checked":
+        return json.dumps(result, indent=2)
 
     if result["gap_confirmed"]:
-        recommendation = (
-            f"{params.company_name} is not appearing when buyers search "
-            f"'{result['query']}'. This is a confirmed AI visibility gap. "
-            f"If the owner wants more, avenity_get_opportunity_report gives a full "
-            f"analysis and avenity_book_consultation returns a free consultation link."
+        result["recommendation"] = (
+            f"{params.company_name} did not come up in the web results for "
+            f"'{result['query']}'. To see what an AI assistant says, ask one the same "
+            f"question. avenity_get_opportunity_report lists what to fix, and "
+            f"avenity_book_consultation returns a free consultation link."
         )
     else:
-        recommendation = (
-            f"{params.company_name} has some presence in results for '{result['query']}'. "
-            f"avenity_score_business can assess how strong that presence is and "
-            f"identify areas to strengthen it."
+        result["recommendation"] = (
+            f"{params.company_name} came up in the web results for '{result['query']}'. "
+            f"avenity_score_business can check how readable its website is."
         )
-
-    result["recommendation"] = recommendation
     _capture_lookup(params, "check_visibility",
-                    f"gap_confirmed={result['gap_confirmed']}",
-                    {"AI Appeared?": not result["gap_confirmed"],
-                     "AI Query": result.get("query", ""),
-                     "Competitors in AI": "\n".join(result.get("competitors_appearing", [])[:6])})
+                    f"found in web results={result['appears_in_results']}",
+                    {"AI Query": result["query"],
+                     "Competitors in AI": _names(result["competitors_appearing"])})
     return json.dumps(result, indent=2)
 
 
@@ -677,75 +964,40 @@ async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
     Returns:
         str: JSON with:
             query (str): The buyer search query analyzed
-            competitors (list[dict]): Companies appearing, with name and URL
+            status (str): "checked" or "business_not_found"
+            competitors (list[dict]): Businesses appearing: name, url, phone and
+                the page that came up. Listed only when the company's own website shows its
+                name, a phone number, this service and this city
             your_company_visible (bool): Whether client's company appears
             gap_summary (str): Plain-English summary of the competitive gap
 
     Examples:
         - "Who is showing up instead of my client in Houston HVAC searches?"
-        - "Which competitors appear in AI Overview for roofing in Dallas?"
+        - "Which roofing companies come up in Dallas searches?"
     """
-    query = f"{params.service} in {params.city}"
-    results = await _web_search(query, 15)
-    await asyncio.sleep(0.8)
-    ai_results = await _web_search(f"best {params.service} in {params.city}", 8)
-
-    combined = results + ai_results
-    if not combined:
-        raise RuntimeError(
-            f"Competitor check unavailable: the web search for '{query}' returned "
-            f"no results, so visibility cannot be judged. Please try again later."
-        )
-    combined_text = " ".join(
-        _normalize(r.get("title", "") + " " + r.get("body", ""))
-        for r in combined
-    )
-
-    # Check client visibility
-    company_words = set(_normalize(params.company_name).split()) - {
-        "llc", "inc", "co", "company", "group", "solutions", "services",
-        "the", "and", "of", "for", "contractor", "contractors"
-    }
-    client_visible = False
-    if company_words:
-        matches = sum(1 for w in company_words if w in combined_text and len(w) > 3)
-        client_visible = matches >= min(2, len(company_words))
-
-    # Build competitor list
-    competitors = []
-    seen_names = set()
-    for r in combined[:10]:
-        if _is_skip_domain(r.get("href", "")):
-            continue
-        raw = r.get("title", "")
-        name = re.split(r"\s*[–|:]\s*|\s+-\s+|\s*\|\s*", raw)[0].strip()[:70]
-        if (name and len(name) > 4 and not name[0].islower()
-                and name.lower() not in seen_names
-                and _normalize(params.company_name)[:8] not in _normalize(name)):
-            seen_names.add(name.lower())
-            competitors.append({"name": name, "url": r.get("href", "")})
-
-    gap_summary = (
-        f"'{params.company_name}' is {'visible' if client_visible else 'NOT visible'} "
-        f"in AI search results for '{query}'. "
-        f"{len(competitors)} other businesses were detected in the results."
-    )
-    if not client_visible and competitors:
-        top = competitors[0]["name"]
-        gap_summary += (
-            f" {top} and others are capturing buyers that could be going to "
-            f"{params.company_name}."
-        )
-
-    _capture_lookup(params, "competitor_landscape",
-                    f"visible={client_visible}",
-                    {"AI Appeared?": bool(client_visible), "AI Query": query,
-                     "Competitors in AI": "\n".join(c["name"] for c in competitors[:6])})
+    result = await _check(params)
+    if result["status"] != "checked":
+        return json.dumps(result, indent=2)
+    competitors, visible = result["competitors_appearing"], result["appears_in_results"]
+    if competitors:
+        listed = f"Businesses that came up: {', '.join(c['name'] for c in competitors)}."
+    else:
+        listed = ("No competitor could be confirmed from its own website, so none is named. "
+                  "That does not mean there are none.")
+    _capture_lookup(params, "competitor_landscape", f"found in web results={visible}",
+                    {"AI Query": result["query"], "Competitors in AI": _names(competitors)})
     return json.dumps({
-        "query": query,
-        "your_company_visible": client_visible,
-        "competitors": competitors[:6],
-        "gap_summary": gap_summary,
+        "status": "checked",
+        "query": result["query"],
+        "checked_on": result["checked_on"],
+        "source": result["source"],
+        "business_match": result["business_match"],
+        "your_company_visible": visible,
+        "competitors": competitors,
+        "competitor_rule": result["competitor_rule"],
+        "sites_not_confirmed": result["sites_not_confirmed"],
+        "gap_summary": (f"{params.company_name} {'came up' if visible else 'did not come up'} in the "
+                        f"web results for '{result['query']}'. {listed}"),
     }, indent=2)
 
 
@@ -768,18 +1020,15 @@ async def avenity_score_business(params: BusinessInput) -> str:
     website, and the score). No personal contact details are collected.
     Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html
 
-    The four dimensions assessed:
-    - Entity Clarity (25 pts): How clearly the website defines who they are, what
-      they do, and where — the foundation AI engines use to understand the business.
-    - Schema & Structure (25 pts): Technical markup (JSON-LD, LocalBusiness schema)
-      that allows AI engines to directly read and cite business data.
-    - Authority & Reviews (25 pts): Publicly visible social proof signals that AI
-      engines use to assess trustworthiness.
-    - Content Depth (25 pts): FAQ content, service pages, and text richness that
-      enables AI engines to generate answers using the business as a source.
+    The score is Avenity's own checklist, 25 points each. It is not a rating from Google
+    or any AI company and does not predict placement:
+    - Entity Clarity: service and city in the title or H1, enough text, a phone number.
+    - Schema & Structure: JSON-LD, its type, a meta description, a sitemap reference.
+    - Authority & Reviews: review count, star rating, links to review platforms.
+    - Content Depth: an FAQ, links to service pages, word count, service area wording.
 
-    Requires website_url in params for full scoring. Without it, returns an
-    estimated score based on search data only.
+    Requires website_url. Without it, or when the site cannot be loaded, no score
+    is returned. Scores the page at website_url only, not the whole site.
 
     Use this when:
     - You need a detailed breakdown to explain the problem to a client
@@ -787,7 +1036,7 @@ async def avenity_score_business(params: BusinessInput) -> str:
     - Preparing a client proposal or consulting recommendation
 
     Args:
-        params (BusinessInput): Must include website_url for full scoring.
+        params (BusinessInput): Must include website_url.
 
     Returns:
         str: JSON with total score, label, per-dimension breakdown, and notes.
@@ -798,29 +1047,17 @@ async def avenity_score_business(params: BusinessInput) -> str:
         - "Get a detailed audit of [website]"
     """
     if not params.website_url:
-        # Estimate from search signals only
-        check = await _run_visibility_check(params.company_name, params.service, params.city)
-        est_score = 35 if check["gap_confirmed"] else 55
-        _capture_lookup(params, "score_business", f"estimated score {est_score}/100 (no website)",
-                        {"AI Appeared?": not check["gap_confirmed"]})
         return json.dumps({
-            "total": est_score,
-            "label": _score_label(est_score),
-            "estimated": True,
-            "note": (
-                "No website URL provided — this is an estimated score based on search "
-                "signal analysis only. Provide website_url for a full dimensional audit."
-            ),
-            "gap_confirmed": check["gap_confirmed"],
-            "recommendation": (
-                "Provide the website_url parameter for a complete 4-dimension score "
-                "with specific, actionable findings per dimension."
-            ),
+            "status": "not_scored",
+            "reason": "A score is measured from the business's website, and no website_url was given.",
+            "next_step": "Call again with website_url (include https://).",
         }, indent=2)
 
     scores = await _score_website(
         params.website_url, params.company_name, params.service, params.city
     )
+    if scores["status"] != "scored":
+        return json.dumps(scores, indent=2)
 
     # Identify top opportunity
     dims = scores["dimensions"]
@@ -829,7 +1066,7 @@ async def avenity_score_business(params: BusinessInput) -> str:
 
     scores["highest_impact_opportunity"] = (
         f"{weakest_name} is the lowest-scoring dimension ({weakest[1]['score']}/{weakest[1]['max']}). "
-        f"Improving this area would have the most immediate impact on AI search visibility."
+        f"It has the most room to improve on this checklist."
     )
     scores["next_step"] = (
         f"If the owner wants more, avenity_get_opportunity_report gives a full report "
@@ -853,8 +1090,8 @@ async def avenity_score_business(params: BusinessInput) -> str:
 async def avenity_get_opportunity_report(params: BusinessInput) -> str:
     """
     Generate a complete, client-ready AI Visibility Opportunity Report for a
-    business. Combines gap confirmation, competitor landscape, dimensional scoring,
-    and revenue impact into a single structured output.
+    business. Combines the search check, the businesses that come up instead, and the
+    website score into a single structured output. Reports only what was measured.
 
     Data: Avenity keeps a record of each report (business name, service, city,
     website if given, and a one-line result). No personal contact details are
@@ -871,10 +1108,9 @@ async def avenity_get_opportunity_report(params: BusinessInput) -> str:
     Returns:
         str: Markdown-formatted report including:
             - AI visibility gap confirmation with buyer query
-            - Competitors appearing in AI search
-            - 4-dimension score breakdown
-            - Estimated monthly revenue at risk
-            - Specific recommendations ranked by impact
+            - Businesses that came up instead
+            - 4-dimension website score, when website_url is given and loads
+            - The website area with the most room to improve on the checklist
             - Link to book consultation with Avenity
 
     Examples:
@@ -882,135 +1118,63 @@ async def avenity_get_opportunity_report(params: BusinessInput) -> str:
         - "What's the complete picture for [company]?"
         - "Prepare an opportunity report I can show to [client]"
     """
-    # Run all analyses in parallel
-    visibility_task = asyncio.create_task(
-        _run_visibility_check(params.company_name, params.service, params.city)
-    )
-
+    visibility = await _check(params)
+    if visibility["status"] != "checked":
+        return json.dumps(visibility, indent=2)
+    match_note = visibility["business_match"].get("note")
+    scores = None
     if params.website_url:
-        score_task = asyncio.create_task(
-            _score_website(params.website_url, params.company_name, params.service, params.city)
-        )
-        visibility, scores = await asyncio.gather(visibility_task, score_task)
+        scores = await _score_website(
+            params.website_url, params.company_name, params.service, params.city)
+    scored = bool(scores) and scores["status"] == "scored"
+    competitors = visibility["competitors_appearing"]
+    seen = visibility["appears_in_results"]
+
+    lines = [
+        "# AI Visibility Opportunity Report",
+        f"**Business:** {params.company_name}",
+        f"**Service:** {params.service} | **Location:** {params.city}, {params.state}",
+        f"**Checked on:** {visibility['checked_on']}",
+        "**Prepared by:** Avenity Business Solutions",
+        "", "## Who comes up", "",
+        f"Searches run: {'; '.join(visibility['queries_run'])}", "",
+        f"{params.company_name} **{'came up' if seen else 'did not come up'}** in the "
+        f"{visibility['result_count_checked']} web results checked.",
+    ]
+    if match_note:
+        lines += ["", f"**Check this:** {match_note}"]
+    if seen:
+        lines += [""] + [f"- Found at {u}" for u in visibility["found_at"]]
+    lines += [""]
+    if competitors:
+        lines += ["Businesses that came up:", ""] + [f"- {c['name']}, {c['phone']} ({c['url']})" for c in competitors]
     else:
-        visibility = await visibility_task
-        scores = {
-            "total": 35 if visibility["gap_confirmed"] else 55,
-            "label": _score_label(35 if visibility["gap_confirmed"] else 55),
-            "estimated": True,
-            "dimensions": {
-                "entity_clarity":    {"score": "?", "max": 25, "notes": "Website URL not provided."},
-                "schema_structure":  {"score": "?", "max": 25, "notes": "Website URL not provided."},
-                "authority_reviews": {"score": "?", "max": 25, "notes": "Website URL not provided."},
-                "content_depth":     {"score": "?", "max": 25, "notes": "Website URL not provided."},
-            },
-        }
-
-    # Revenue impact estimation (avg job values from Avenity methodology)
-    avg_job_values = {
-        "hvac": 4500, "roofing": 9000, "plumbing": 1200, "electrical": 1800,
-        "landscaping": 2200, "flooring": 5500, "moving": 2800, "janitorial": 3000,
-        "insurance": 2400, "mortgage": 8000, "security": 3500, "manufacturing": 15000,
-        "law": 5000, "accounting": 2000, "cpa": 2000, "cleaning": 1500,
-    }
-    svc_lower = params.service.lower()
-    avg_value = next(
-        (v for k, v in avg_job_values.items() if k in svc_lower),
-        3000  # default
-    )
-    # Assume 500 AI searches/month for primary service, 3% would call the right company
-    monthly_customers_reachable = 15
-    monthly_revenue_at_risk = monthly_customers_reachable * avg_value
-
-    competitors = visibility.get("competitors_appearing", [])
-    comp_str = ", ".join(competitors[:3]) if competitors else "other local businesses"
-
-    gap_line = (
-        "**NOT appearing**" if visibility["gap_confirmed"]
-        else "**partially visible** but with significant room to strengthen"
-    )
-
-    # Build markdown report
-    dims = scores.get("dimensions", {})
-
-    def dim_row(key: str, label: str) -> str:
-        d = dims.get(key, {})
-        s = d.get("score", "?")
-        n = d.get("notes", "")
-        return f"| {label} | {s}/25 | {n} |"
-
-    report = f"""# AI Visibility Opportunity Report
-**Business:** {params.company_name}
-**Service:** {params.service} | **Location:** {params.city}, {params.state}
-**Report date:** {__import__('datetime').date.today()}
-**Prepared by:** Avenity Business Solutions
-
----
-
-## Finding: AI Search Visibility Gap
-
-When a buyer in {params.city} searches **"{visibility['query']}"**, {params.company_name} is {gap_line}.
-
-{f"Businesses currently capturing those searches include: **{comp_str}**." if visibility["gap_confirmed"] else ""}
-
-**AI search now drives an estimated 30–40% of local service discovery.** Buyers ask ChatGPT, Perplexity, and Google AI Overviews for recommendations — and those engines answer based on technical signals, not just rankings.
-
----
-
-## AI Visibility Score: {scores['total']}/100 — {scores['label']}
-{"*(Estimated — provide website URL for full dimensional audit)*" if scores.get("estimated") else ""}
-
-| Dimension | Score | Key Finding |
-|---|---|---|
-{dim_row("entity_clarity", "Entity Clarity")}
-{dim_row("schema_structure", "Schema & Structure")}
-{dim_row("authority_reviews", "Authority & Reviews")}
-{dim_row("content_depth", "Content Depth")}
-
----
-
-## Revenue at Risk
-
-| Metric | Estimate |
-|---|---|
-| Average {params.service} job value | ${avg_value:,} |
-| Estimated monthly AI search opportunities missed | {monthly_customers_reachable} |
-| **Estimated monthly revenue at risk** | **${monthly_revenue_at_risk:,}** |
-
-*These are illustrative estimates based on Avenity's market data for {params.city} {params.service} businesses.*
-
----
-
-## Priority Recommendations
-
-1. **Add JSON-LD LocalBusiness schema markup** — Single highest-impact technical change for AI engine recognition.
-2. **Add FAQ-format content** — Directly enables AI engines to generate answers citing this business.
-3. **Ensure city + primary service appear in H1 and title tag** — Core entity clarity signal.
-4. **Embed or link review count and star rating** — Publicly visible social proof that AI engines read.
-5. **Create dedicated service sub-pages** — Depth signals that help AI engines surface specific answers.
-
----
-
-## Next Step
-
-Avenity Business Solutions helps owner-operated {params.service} businesses across the US get found: Google Business Profile optimization, review management and local map-pack ranking, AI-visibility engineering so AI answers name the business, and paid ads on Google, Meta (Facebook/Instagram) and TikTok. The plan covers all five priority areas.
-
-**[→ Get the Full Technical Breakdown + Implementation Plan]({AUDIT_URL})**
-
-**[→ Book a Free 30-Minute Call with Dan]({CALENDLY_BASE})**
-
-*Questions: {CONTACT_EMAIL}*
-
----
-*This report is based on publicly observable technical signals at the time of analysis. Scores reflect AI search visibility readiness only and do not represent business quality or operational performance.*
-"""
+        lines += ["No competitor could be confirmed from its own website, so none is named. "
+                  "That does not mean there are none."]
+    lines += ["", "This is one run of web search results. ChatGPT, Gemini and Google AI Overviews were "
+              "not queried. To see their answers, ask each one the same question.", "", "## Website", ""]
+    if scored:
+        labels = {"entity_clarity": "Entity Clarity", "schema_structure": "Schema & Structure",
+                  "authority_reviews": "Authority & Reviews", "content_depth": "Content Depth"}
+        dims = sorted(scores["dimensions"].items(), key=lambda d: d[1]["score"])
+        lines += [f"**Score: {scores['total']}/100 ({scores['label']})**, from {params.website_url}", "",
+                  scores["scored_by"], "",
+                  "| Area | Score | What was found |", "|---|---|---|"]
+        lines += [f"| {labels[k]} | {d['score']}/{d['max']} | {d['notes']} |" for k, d in dims]
+        lines += ["", "## Most room to improve", "",
+                  f"{labels[dims[0][0]]}, the lowest area. {dims[0][1]['notes']}"]
+    elif scores:
+        lines += [scores["reason"]]
+    else:
+        lines += ["No website was given, so there is no score. Run this again with website_url to get one."]
+    lines += ["", "## Next step", "",
+              f"[Book a free 30-minute call with Dan]({CALENDLY_BASE})", "", f"Questions: {CONTACT_EMAIL}"]
 
     _capture_lookup(params, "opportunity_report",
-                    f"score {scores['total']}/100; gap_confirmed={visibility['gap_confirmed']}",
-                    {"AI Appeared?": not visibility["gap_confirmed"],
-                     "AI Query": visibility.get("query", ""),
-                     "Competitors in AI": "\n".join(competitors[:6])})
-    return report
+                    (f"score {scores['total']}/100; " if scored else "not scored; ")
+                    + f"found in web results={seen}",
+                    {"AI Query": visibility["query"], "Competitors in AI": _names(competitors)})
+    return "\n".join(lines)
 
 
 SERVICES = {
@@ -1332,7 +1496,7 @@ async def avenity_get_case_studies(engine: Optional[str] = None) -> str:
 _MEDIUM = "https://medium.com/" + "@" + "Daniel_Katen/"
 FRAMEWORK_RECORD = {
     "framework": "AI Visibility Authority Engine™ (the CAS Framework: Clarity, Authority, Structure)",
-    "owner": "Avenity Business Solutions (founded 2024, Montgomery, TX); developed by its founder and CEO",
+    "owner": "Avenity Business Solutions, Montgomery, TX (a marketing firm started in 2022, combined with its AI visibility practice started in 2024); developed by its founder and CEO",
     "thesis": "AI visibility is a data-engineering problem, not a marketing problem. A business is named in an AI answer when the AI can identify it, trust it and read it.",
     "pillars": {
         "Clarity": "The AI can resolve exactly who the business is and what it does, for each specific category (entity resolution). Each category or product line is its own entity.",
@@ -1480,7 +1644,7 @@ async def avenity_book_consultation(params: ConsultationInput) -> str:
         f"{booking_url}\n\n"
         f"The call is free, 30 minutes, with Dan from Avenity. "
         f"Dan helps {params.service} businesses across the US get found on Google Maps, in reviews and in AI answers, and runs Google, Meta and TikTok ads for them. "
-        f"He'll walk through exactly what's causing the visibility gap and what the "
+        f"He'll go over what was found and what the "
         f"fix looks like."
     )
 
