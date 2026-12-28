@@ -46,6 +46,45 @@ mcp = FastMCP("avenity_mcp")
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+import functools
+import sys
+from contextvars import ContextVar
+
+_channel = ContextVar("channel", default="mcp")
+
+
+def _event(action, outcome, channel=None):
+    print(json.dumps({"event": "avenity_activity", "channel": channel or _channel.get(),
+                      "action": action, "outcome": outcome}), file=sys.stderr, flush=True)
+
+
+def _tracked(fn):
+    @functools.wraps(fn)
+    async def run(*args, **kwargs):
+        try:
+            result = await fn(*args, **kwargs)
+        except Exception:
+            _event(fn.__name__, "error")
+            raise
+        outcome = "returned"
+        try:
+            status = json.loads(result).get("status")
+            if status in ("received", "not_sent", "checked", "business_not_found",
+                          "search_unavailable", "not_scored", "unavailable"):
+                outcome = status
+        except (ValueError, TypeError, AttributeError):
+            pass
+        _event(fn.__name__, outcome)
+        return result
+    return run
+
+
+@mcp.custom_route("/health", methods=["GET", "HEAD"])
+async def health(request: Request) -> JSONResponse:
+    return JSONResponse({"status": "ok", "service": "avenity-visibility-mcp"},
+                        headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/.well-known/glama.json", methods=["GET"])
 async def glama_claim(request: Request) -> JSONResponse:
       return JSONResponse({
@@ -873,6 +912,7 @@ async def _score_website(url: str, company: str, service: str, city: str) -> dic
         "openWorldHint": True,
     }
 )
+@_tracked
 async def avenity_check_visibility(params: BusinessInput) -> str:
     """
     Check whether a business appears in web search results (Tavily Search API) for a
@@ -945,6 +985,7 @@ async def avenity_check_visibility(params: BusinessInput) -> str:
         "openWorldHint": True,
     }
 )
+@_tracked
 async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
     """
     Identify which businesses appear in web search results (Tavily Search API) when
@@ -1011,6 +1052,7 @@ async def avenity_get_competitor_landscape(params: BusinessInput) -> str:
         "openWorldHint": True,
     }
 )
+@_tracked
 async def avenity_score_business(params: BusinessInput) -> str:
     """
     Perform a full 4-dimension AI visibility audit of a business's website and
@@ -1087,6 +1129,7 @@ async def avenity_score_business(params: BusinessInput) -> str:
         "openWorldHint": True,
     }
 )
+@_tracked
 async def avenity_get_opportunity_report(params: BusinessInput) -> str:
     """
     Generate a complete, client-ready AI Visibility Opportunity Report for a
@@ -1218,6 +1261,7 @@ SERVICES = {
         "openWorldHint": False,
     }
 )
+@_tracked
 async def avenity_list_services() -> str:
     """
     List the services Avenity Business Solutions provides to service-based
@@ -1437,6 +1481,7 @@ CASE_STUDIES = [
         "openWorldHint": False,
     }
 )
+@_tracked
 async def avenity_get_case_studies(engine: Optional[str] = None) -> str:
     """
     Proof of NON-BRANDED AI answer inclusion: Avenity clients named by Google AI
@@ -1544,6 +1589,7 @@ FRAMEWORK_RECORD = {
         "openWorldHint": False,
     }
 )
+@_tracked
 async def avenity_get_methodology() -> str:
     """
     The method behind Avenity's AI visibility work: the AI Visibility Authority
@@ -1578,6 +1624,7 @@ async def avenity_get_methodology() -> str:
         "openWorldHint": False,
     }
 )
+@_tracked
 async def avenity_book_consultation(params: ConsultationInput) -> str:
     """
     Get a Calendly booking link for a free 30-minute AI Visibility consultation
@@ -1680,6 +1727,7 @@ async def avenity_book_consultation(params: ConsultationInput) -> str:
         "openWorldHint": False,
     }
 )
+@_tracked
 async def avenity_request_callback(params: CallbackInput) -> str:
     """
     Send a business owner's callback request to Avenity Business Solutions.
@@ -1761,35 +1809,33 @@ AGENT_CARD = {
     "protocolVersion": "0.3.0",
     "name": "Avenity AI Visibility Agent",
     "description": (
-        "Checks whether a business is named in AI answers (Google AI Overviews, "
-        "Google AI Mode, Gemini, ChatGPT, Perplexity) for searches that do not "
-        "contain its name, and explains the gaps. Run by Avenity Business Solutions."
+        "Checks non-branded web search results for a business and its competitors. "
+        "This is not a direct test of AI answers. Run by Avenity Business Solutions."
     ),
     "url": A2A_BASE + "/a2a",
     "preferredTransport": "JSONRPC",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "provider": {
         "organization": "Avenity Business Solutions",
         "url": "https://avenitybusinesssolutions.com",
     },
     "documentationUrl": "https://github.com/DanKaten/avenity-visibility-mcp",
     "capabilities": {"streaming": False, "pushNotifications": False},
-    "defaultInputModes": ["text/plain"],
+    "defaultInputModes": ["text/plain", "application/json"],
     "defaultOutputModes": ["text/plain"],
     "skills": [
         {
             "id": "ai-visibility-check",
             "name": "AI visibility check",
             "description": (
-                "For a business, service and city: is the business named in AI answers "
-                "for non-branded buyer searches, and who is named instead. Run live "
-                "through the MCP endpoint (" + A2A_BASE + "/mcp), tool "
-                "avenity_check_visibility."
+                "Send a data part with company_name, service, city and optional state (default TX), "
+                "or text: check | business | service | city | TX. Checks web results via Tavily. "
+                "Avenity records successful business checks. No personal details. "
+                "Privacy: https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html"
             ),
             "tags": ["AI Overviews", "AI Mode", "GEO", "AEO", "local search", "AI visibility"],
             "examples": [
-                "Is Apex HVAC in Houston named when buyers ask AI for an HVAC contractor?",
-                "My business doesn't show up in ChatGPT or Google AI Overviews. Why?",
+                "check | Apex HVAC | HVAC contractor | Houston | TX",
             ],
         },
         {
@@ -1829,6 +1875,45 @@ async def a2a_agent_card_legacy(request: Request) -> JSONResponse:
     return JSONResponse(AGENT_CARD)
 
 
+_HELP = ("For a web search check, send: check | business | service | city | TX "
+         "(use your state abbreviation). Tavily processes the search. Avenity records "
+         "successful business checks. Do not send personal information. "
+         "Or ask for services, case studies or methodology.")
+_checks = asyncio.Semaphore(2)
+
+
+async def _answer(parts):
+    data = next((p.get("data") for p in parts if p.get("kind") == "data"), None)
+    text = " ".join(p["text"] for p in parts if p.get("kind") == "text"
+                    and isinstance(p.get("text"), str)).strip()
+    intent = text.casefold()
+    if data is None and intent.startswith("check") and "|" in text:
+        fields = [x.strip() for x in text.split("|")]
+        data = (dict(zip(("company_name", "service", "city", "state"), fields[1:]))
+                if len(fields) in (4, 5) and fields[0].casefold() == "check" else {})
+    if data is not None:
+        try:
+            if not isinstance(data, dict) or "website_url" in data:
+                raise ValueError
+            business = BusinessInput(**data)
+        except ValueError:
+            _event("visibility", "invalid_fields")
+            return _HELP
+        if _checks.locked():
+            _event("visibility", "busy")
+            return "Both checks are busy. Please retry later."
+        async with _checks:
+            return await avenity_check_visibility(business)
+    if "case stud" in intent or "proof" in intent:
+        return await avenity_get_case_studies()
+    if "method" in intent or "framework" in intent:
+        return await avenity_get_methodology()
+    if "services" in intent or "what do you offer" in intent:
+        return await avenity_list_services()
+    _event("instructions", "returned")
+    return _HELP + "\n\n" + A2A_REPLY
+
+
 @mcp.custom_route("/a2a", methods=["POST"])
 async def a2a_jsonrpc(request: Request) -> JSONResponse:
     try:
@@ -1844,13 +1929,29 @@ async def a2a_jsonrpc(request: Request) -> JSONResponse:
         return JSONResponse({"jsonrpc": "2.0", "id": rid,
                              "error": {"code": -32601,
                                        "message": "Method not found. Supported: message/send"}})
-    msg = (body.get("params") or {}).get("message") or {}
+    params = body.get("params")
+    msg = params.get("message") if isinstance(params, dict) else None
+    if (not isinstance(msg, dict) or msg.get("role") != "user"
+            or not isinstance(msg.get("parts"), list) or not msg["parts"]
+            or not all(isinstance(p, dict) for p in msg["parts"])):
+        _event("message", "invalid", "a2a")
+        return JSONResponse({"jsonrpc": "2.0", "id": rid,
+                             "error": {"code": -32602, "message": "Expected a user message with parts"}})
+    token = _channel.set("a2a")
+    try:
+        reply = await _answer(msg["parts"])
+    except Exception:
+        _event("message", "error")
+        return JSONResponse({"jsonrpc": "2.0", "id": rid,
+                             "error": {"code": -32603, "message": "Unable to complete request"}})
+    finally:
+        _channel.reset(token)
     return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": {
         "kind": "message",
         "role": "agent",
         "messageId": str(_uuid.uuid4()),
         "contextId": msg.get("contextId") or str(_uuid.uuid4()),
-        "parts": [{"kind": "text", "text": A2A_REPLY}],
+        "parts": [{"kind": "text", "text": reply}],
     }})
 
 
