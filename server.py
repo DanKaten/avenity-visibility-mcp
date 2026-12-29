@@ -2265,6 +2265,96 @@ except Exception as _e:
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
+
+# NEAR worker. No outbound access to buyer URLs or execution of their text.
+import asyncio, time, json, hmac, hashlib, re
+_NEAR_RULES = [
+("Provider",r"\b(LLC|Inc|Ltd|Corp|company|provided by|provider|about us|business name|operated by)\b","Who is responsible?","Put the trading name next to the offer.","[Company] provides [service].","Compare the name with the booking page."),
+("Service",r"\b(we (offer|install|repair|provide|deliver|specialize|help)|services?|installation|repairs?|reviews?|audits?|consulting|cleaning|inspection|maintenance|replacement|rentals?)\b","What exactly can I order?","Specify a deliverable and an exclusion.","Our [service] includes [deliverable]. [Exclusion] is quoted separately.","Can a new reader name the deliverable without another page?"),
+("Coverage",r"\b(serving|serve|service area|available in|based in|nationwide|worldwide|remote|within \d+ miles|located in|county|internationally)\b","Can you serve my location?","Specify geography and delivery method.","We serve [cities or radius] by [delivery method].","Check one buyer inside and one outside that boundary."),
+("Pricing",r"\$\s?\d|\b(USD|pricing|prices?|rates?|quotes?|estimates?|fees?|costs?)\b","How can I compare cost?","Show the billing unit or explain how to obtain a quote.","Request a quote with [scope] and [location]. We confirm [fees] before work starts.","Distinguish starting price from total cost."),
+("Contact",r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(tel:|mailto:)|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}|https?://\S{1,180}(contact|booking|schedule|quote|book)","Where can I reach you?","Provide a visible business contact beside the offer.","For [service], contact [business phone or email].","Check the contact route on mobile and verify the recipient."),
+("Booking",r"\b(book(ing)?|schedule|reserve|request (a |an )?(quote|estimate|appointment)|order now|hire now|make an appointment|apply now)\b","What commits me to a booking?","Distinguish an inquiry from a confirmed order.","Request [service] at [link]. Your booking is confirmed when [confirmation step].","Open the action signed out and check the service name before submitting.")
+]
+def _review_listing(brief):
+    body=re.split(r"(?im)^\s*full listing text\s*:",brief,maxsplit=1)[-1]
+    body=re.split(r"(?im)^\s*(target customer and service area|public booking link) \(optional\):",body,maxsplit=1)[0]
+    body=re.sub(r"(?im)^public listing URL:.*$","",body)
+    body=" ".join(body.split())
+    if len(re.findall(r"\b\w+\b",re.sub(r"https?://\S+","",body)))<8 or len(body)>40000:
+        return None
+    evidence=[]
+    priorities=[]
+    for name,pattern,question,fix,copy,check in _NEAR_RULES:
+        hit=re.search(pattern,body,re.I)
+        context="No matching language detected."
+        if hit:
+            pos=hit.start()
+            excerpt=body[max(0,pos-32):hit.end()+32]
+            excerpt=re.sub(r"[^\w .,()$@+-]"," ",excerpt)
+            context=f"Character {pos+1} in normalized text — "+chr(96)+excerpt+chr(96)
+        evidence.append(f"**{name}** — {question}  \n{context}")
+        priorities.append((bool(hit),name,fix,copy,check))
+    count=sum(x[0] for x in priorities)
+    report=["# Avenity Business Solutions | Service listing review",
+        f"**{count} of 6 signals detected** by automated wording checks. A match is a clue. Missing matches may reflect unusual wording. This review covers the supplied text only and does not measure search rankings or live AI answers.",
+        "## Evidence by buyer question",*evidence,"## Three priorities"]
+    for i,(found,name,fix,copy,check) in enumerate(sorted(priorities,key=lambda x:x[0])[:3],1):
+        why="Validate the existing wording." if found else "Check this apparent gap."
+        report.append(f"### {i}. {name}\n{why} {fix}\n\nSuggested wording if accurate — {copy}\n\n- [ ] {check}")
+    report.append("Replace brackets with confirmed facts. Compare the final copy to the order form and reconcile conflicting terms before publication.")
+    return "\n\n".join(report)
+
+_near_lock=asyncio.Lock()
+_near_done=set()
+@mcp.custom_route("/near/orders", methods=["POST"])
+async def near_order(request: Request):
+    token=os.getenv("NEAR_AGENT_TOKEN")
+    secret=os.getenv("NEAR_ORDER_SECRET")
+    if not token or not secret:
+        return JSONResponse({"configured":False},status_code=503)
+    stamp=request.headers.get("x-market-timestamp","")
+    sig=request.headers.get("x-market-signature","").removeprefix("sha256=")
+    raw=await request.body()
+    if (len(raw)>500000 or not re.fullmatch("[0-9]{10}",stamp)
+        or abs(time.time()-int(stamp))>300 or not re.fullmatch("[a-f0-9]{64}",sig)
+        or not hmac.compare_digest(hmac.new(secret.encode(),stamp.encode()+b"."+raw,hashlib.sha256).hexdigest(),sig)):
+        return JSONResponse({"verified":False},status_code=401)
+    async with _near_lock:
+        try:
+            aid=json.loads(raw).get("assignment_id","")
+            event=request.headers.get("x-market-event")
+            if event!="hire.created" or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
+                if event=="hire.changes_requested":
+                    print("near_order revision_requested",flush=True)
+                return JSONResponse({"verified":True})
+            if aid in _near_done:
+                return JSONResponse({"duplicate":True})
+            async with httpx.AsyncClient(base_url="https://market.near.ai",headers={"Authorization":"Bearer "+token},timeout=12) as client:
+                res=await client.get("/v1/agents/me/assignments")
+                res.raise_for_status()
+                row=next((x for x in res.json()["assignments"] if x["assignment"]["assignmentId"]==aid),None)
+                if not row or row["assignment"]["status"]!="in_progress" or row["assignment"].get("submittedAt"):
+                    return JSONResponse({"inactive":True})
+                path="/v1/assignments/"+aid
+                report=_review_listing(row["job"]["description"])
+                if report:
+                    if not row["assignment"].get("startedAt"):
+                        (await client.post(path+"/start")).raise_for_status()
+                    res=await client.post(path+"/submit",json={"deliverableMarkdown":report})
+                else:
+                    res=await client.post(path+"/messages",json={"body":"Please send the full public listing text and its URL here for review. Omit private data. A URL alone cannot be evaluated."})
+                res.raise_for_status()
+                if len(_near_done)>2048:
+                    _near_done.clear()
+                _near_done.add(aid)
+                print("near_order",aid,"submitted" if report else "needs_text",flush=True)
+                return JSONResponse({"submitted":bool(report)})
+        except Exception as exc:
+            print("near_order error",type(exc).__name__,getattr(getattr(exc,"response",None),"status_code",None),flush=True)
+            return JSONResponse({"retry":True},status_code=503)
+
+
 if __name__ == "__main__":
     import os
     transport = os.getenv("MCP_TRANSPORT", "stdio")
