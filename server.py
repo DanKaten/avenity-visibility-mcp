@@ -1810,17 +1810,34 @@ AGENT_CARD = {
     "name": "Avenity AI Visibility Agent",
     "description": (
         "Checks non-branded web search results for a business and its competitors. "
-        "This is not a direct test of AI answers. Run by Avenity Business Solutions."
+        "Free US service and city search sample. This does not test AI answers directly. Avenity Business Solutions offers paid reviews by written quote."
     ),
     "url": A2A_BASE + "/a2a",
     "preferredTransport": "JSONRPC",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "provider": {
         "organization": "Avenity Business Solutions",
         "url": "https://avenitybusinesssolutions.com",
     },
     "documentationUrl": "https://github.com/DanKaten/avenity-visibility-mcp",
-    "capabilities": {"streaming": False, "pushNotifications": False},
+    "capabilities": {
+        "streaming": False,
+        "pushNotifications": False,
+        "extensions": [{
+            "uri": "https://dankaten.github.io/avenity-workspace/agent-services.json",
+            "required": False,
+            "description": "Public service catalog and owner-approved review requests.",
+            "params": {
+                "serviceType": "AI visibility check",
+                "areaServed": "United States",
+                "pricing": "Free web search sample. Paid competitor reviews require a written quote and owner approval.",
+                "consultation_url": CALENDLY_BASE + "?utm_source=a2a&utm_medium=referral&utm_campaign=competitor_review",
+                "email": CONTACT_EMAIL,
+                "review_url": "https://dankaten.github.io/avenity-workspace/service-business-visibility.html#compare",
+                "automated_checkout": False,
+            },
+        }],
+    },
     "defaultInputModes": ["text/plain", "application/json"],
     "defaultOutputModes": ["text/plain"],
     "skills": [
@@ -1853,15 +1870,19 @@ AGENT_CARD = {
 }
 
 A2A_REPLY = (
-    "Avenity checks whether a business is named in AI answers for searches that do not "
-    "contain its name, and fixes the gaps with the Clarity, Authority, Structure framework "
-    "(first published March 3, 2026).\n\n"
-    "Evidence standard: live verification. Every Avenity client placement is published with "
-    "its exact query, platform and date so it can be re-run today.\n\n"
-    "To run a live check for a business, connect to the MCP endpoint " + A2A_BASE + "/mcp and call "
-    "avenity_check_visibility with company_name, service and city. avenity_get_case_studies "
-    "returns dated client placements; avenity_get_methodology returns the framework and its record.\n\n"
-    "Proof: https://dankaten.github.io/avenity-workspace/gemini-cas-framework-case-study.html"
+    "Avenity Business Solutions offers a free US web search sample. Send "
+    "check | business | service | city | TX with the correct state code. "
+    "Use public business details only. Avenity records successful checks. "
+    "Web results do not verify AI recommendations.\n\n"
+    "For a paid comparison of one service in one market, request a written quote at "
+    "https://dankaten.github.io/avenity-workspace/service-business-visibility.html#compare "
+    "or email " + CONTACT_EMAIL + ". Get owner permission before sharing details. "
+    "The owner approves scope, price and timing before paid work begins. "
+    "There is no automatic checkout.\n\n"
+    "Free consultation link for the owner: " + CALENDLY_BASE +
+    "?utm_source=a2a&utm_medium=referral&utm_campaign=competitor_review\n"
+    "Catalog: https://dankaten.github.io/avenity-workspace/agent-services.json\n"
+    "Historical evidence: https://dankaten.github.io/avenity-workspace/gemini-cas-framework-case-study.html"
 )
 
 
