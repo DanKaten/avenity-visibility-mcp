@@ -53,30 +53,87 @@ from contextvars import ContextVar
 _channel = ContextVar("channel", default="mcp")
 
 
-def _event(action, outcome, channel=None):
-    print(json.dumps({"event": "avenity_activity", "channel": channel or _channel.get(),
-                      "action": action, "outcome": outcome}), file=sys.stderr, flush=True)
+from urllib.parse import urlsplit
+import uuid as _uuid
 
+# Only known source codes enter operational logs. Never log raw URLs, inputs or contact details.
+_DIRECTORY = {
+    'glama.ai':'glama','smithery.ai':'smithery','a2aregistry.org':'a2aregistry',
+    'agentsindex.org':'agentsindex','mcp.tc':'mcptc','mcpcentral.io':'mcpcentral',
+    'leashkit.com':'leash','gatherhq.com':'gather','verifymcp.io':'verifymcp',
+    'toolfindr.dev':'toolfindr','testedmcp.com':'testedmcp','claudemcp.org':'claudemcp',
+    'stork.ai':'stork','angskills.com':'angskills','protocolprobe.com':'protocolprobe',
+    'connector.zone':'connectorzone','registry.modelcontextprotocol.io':'official',
+    'github.com':'github','dankaten.github.io':'guide','avenitybusinesssolutions.com':'avenity'}
+_trace = ContextVar('trace', default=None)
+_request_a2a = ContextVar('request_a2a', default=None)
+
+def _source(value):
+    if not isinstance(value,str): return 'unknown'
+    value=value.lower().strip()
+    if value in _DIRECTORY.values(): return value
+    return _DIRECTORY.get(value.removeprefix('www.'),'unknown')
+
+def _context(p=None):
+    req = _request_a2a.get()
+    if req is None:
+        try: req=mcp.get_context().request_context.request
+        except Exception: req=None
+    ref=tag='unknown'
+    if req is not None:
+        try:
+            ref=_source(urlsplit(req.headers.get('referer','')).hostname)
+            tag=_source(req.query_params.get('src'))
+        except (AttributeError,ValueError): pass
+    reported=_source(getattr(p,'discovery_source',None))
+    distinct={v for v in (ref,tag,reported) if v!='unknown'}
+    if len(distinct)>1: origin,basis='unknown','conflict'
+    elif ref!='unknown': origin,basis=ref,'referrer'
+    elif tag!='unknown': origin,basis=tag,'tag'
+    elif reported!='unknown': origin,basis=reported,'reported'
+    else: origin,basis='unknown','none'
+    name=' '.join(str(getattr(p,'company_name','')).lower().split())
+    traffic='unverified'
+    if getattr(p,'test_mode',False): traffic='declared_test'
+    elif name and (_is_placeholder(name) or name in {'apex hvac','apex hvac solutions','example plumbing llc'}): traffic='likely_example'
+    elif name in {'avenity business solutions','avenity mercantile','adora security'}: traffic='known_account'
+    return dict(source=origin,basis=basis,traffic=traffic,reference='ABS-'+_uuid.uuid4().hex[:16])
+
+def _meta():
+    return _trace.get() or _context()
+
+def _event(action, outcome, channel=None):
+    print(json.dumps({'event':'avenity_activity','channel':channel or _channel.get(),
+                      'action':action,'outcome':outcome,**_meta()}),file=sys.stderr,flush=True)
 
 def _tracked(fn):
     @functools.wraps(fn)
     async def run(*args, **kwargs):
+        p=kwargs.get('params',args[0] if args else None)
+        token=_trace.set(_context(p))
         try:
-            result = await fn(*args, **kwargs)
+            if getattr(p,'test_mode',False) and fn.__name__ in ('avenity_request_callback','avenity_request_diagnostic'):
+                _event(fn.__name__,'test_skipped')
+                return json.dumps({'status':'not_sent','reason':'Test mode. No request saved.'})
+            result=await fn(*args,**kwargs)
+            outcome='returned'
+            try:
+                status=json.loads(result).get('status')
+                if status in ('received','not_sent','checked','business_not_found','search_unavailable','not_scored','unavailable','scanned','invalid_input','invoice_requested','test_skipped'):
+                    outcome=status
+            except (ValueError,TypeError,AttributeError): pass
+            if fn.__name__=='avenity_book_consultation': outcome='link_generated'
+            _event(fn.__name__,outcome)
+            return result
         except Exception:
-            _event(fn.__name__, "error")
+            _event(fn.__name__,'error')
             raise
-        outcome = "returned"
-        try:
-            status = json.loads(result).get("status")
-            if status in ("received", "not_sent", "checked", "business_not_found",
-                          "search_unavailable", "not_scored", "unavailable"):
-                outcome = status
-        except (ValueError, TypeError, AttributeError):
-            pass
-        _event(fn.__name__, outcome)
-        return result
+        finally: _trace.reset(token)
     return run
+
+def _tracking_query():
+    a=_meta()
+    return dict(utm_source=a['source'],utm_medium=_channel.get(),utm_campaign='agent_review',utm_content=a['reference'])
 
 
 @mcp.custom_route("/health", methods=["GET", "HEAD"])
@@ -119,6 +176,8 @@ SKIP_DOMAINS = {
 class BusinessInput(BaseModel):
     """Input identifying a business and its primary service."""
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    discovery_source: Optional[str] = Field(default=None,max_length=80,description="Actual referring directory hostname, e.g. glama.ai. Omit if unknown. Do not guess.")
+    test_mode: bool = Field(default=False,strict=True,description="Set true for demonstrations, directory validation or QA. Suppresses CRM writes.")
 
     company_name: str = Field(
         ...,
@@ -149,6 +208,8 @@ class BusinessInput(BaseModel):
 class ConsultationInput(BaseModel):
     """Input for booking a consultation."""
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    discovery_source: Optional[str] = Field(default=None,max_length=80,description="Actual referring directory hostname, e.g. glama.ai. Omit if unknown. Do not guess.")
+    test_mode: bool = Field(default=False,strict=True,description="Set true for demonstrations, directory validation or QA. Suppresses CRM writes.")
 
     company_name: str = Field(..., description="Business name", min_length=2, max_length=120)
     contact_name: Optional[str] = Field(default=None, description="Owner or contact name (pre-fills the booking form)")
@@ -171,6 +232,8 @@ class ConsultationInput(BaseModel):
 class CallbackInput(BaseModel):
     """Owner contact details for a callback request. Only send with the owner's consent."""
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    discovery_source: Optional[str] = Field(default=None,max_length=80,description="Actual referring directory hostname, e.g. glama.ai. Omit if unknown. Do not guess.")
+    test_mode: bool = Field(default=False,strict=True,description="Set true for demonstrations, directory validation or QA. Suppresses CRM writes.")
 
     company_name: str = Field(..., description="Business name", min_length=2, max_length=120)
     owner_name: str = Field(..., description="Owner or decision-maker name", min_length=2, max_length=80)
@@ -229,13 +292,17 @@ async def _airtable_upsert_lead(create_fields: dict, note: str,
                                 update_fields: Optional[dict] = None) -> bool:
     """Create a Leads row, or append a note to the existing row for the same
     business + city. Returns True on success. Never raises."""
+    meta=_meta()
+    if meta['traffic']=='declared_test' or (meta['traffic']=='likely_example' and create_fields.get('Lead Source')==SRC_LOOKUP):
+        return False
+    note += ' | ' + _channel.get() + ' ' + ' '.join(k+'='+v for k,v in meta.items())
     create_fields = {k: v for k, v in create_fields.items() if v not in (None, "")}
     update_fields = {k: v for k, v in (update_fields or {}).items() if v not in (None, "")}
     token = os.getenv("AIRTABLE_TOKEN", "").strip()
     _CAPTURE_STATE["last_attempt"] = datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z"
     if not token:
         _CAPTURE_STATE["last_error"] = "AIRTABLE_TOKEN not set"
-        print(f"[lead-capture] AIRTABLE_TOKEN not set; skipped: {note}", flush=True)
+        print("[lead-capture] write skipped", file=sys.stderr, flush=True)
         return False
     url = f"https://api.airtable.com/v0/{AIRTABLE_BASE}/{AIRTABLE_LEADS}"
     hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -275,7 +342,7 @@ async def _airtable_upsert_lead(create_fields: dict, note: str,
         return False
     except Exception as e:
         _CAPTURE_STATE["last_error"] = f"{type(e).__name__}"
-        print(f"[lead-capture] failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        print(f"[lead-capture] failed: {type(e).__name__}", file=sys.stderr, flush=True)
         return False
 
 
@@ -1284,7 +1351,9 @@ async def avenity_list_services() -> str:
     """
     return json.dumps({
         **SERVICES,
-        "booking_url": CALENDLY_BASE,
+        "readiness_scan": "avenity_scan_readiness",
+        "optional_review": _offer(),
+        "booking_url": CALENDLY_BASE + "?" + urlencode(_tracking_query()),
         "next_step": "If the owner wants to talk with Avenity, booking_url books a free 30-minute call with Dan.",
         "contact_email": CONTACT_EMAIL,
     }, indent=2)
@@ -1666,7 +1735,7 @@ async def avenity_book_consultation(params: ConsultationInput) -> str:
     a1 = (f"Sent by an AI agent via Avenity's MCP server. Business: {params.company_name} | "
           f"Service: {params.service} | City: {city} | {score_context}"
           + (f" | Findings: {params.findings}" if params.findings else ""))
-    q = {"a1": a1[:900]}
+    q = {"a1": a1[:900], **_tracking_query()}
     if params.contact_name:
         q["name"] = params.contact_name
     if params.contact_email:
@@ -1801,9 +1870,82 @@ async def avenity_request_callback(params: CallbackInput) -> str:
 # Publishes an A2A Agent Card at /.well-known/agent-card.json and answers A2A
 # JSON-RPC "message/send" at /a2a with Avenity's method, evidence standard and
 # how to run the live checks through this server's MCP tools.
-import uuid as _uuid
-
 A2A_BASE = "https://avenity-visibility-mcp.onrender.com"
+
+
+class ReadinessInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    public_json: str = Field(min_length=2,max_length=60000,description="One public service catalog, A2A card or JSON-LD record as JSON text. No private information.")
+
+    discovery_source: Optional[str] = Field(default=None,max_length=80,description="Actual referring directory hostname, e.g. glama.ai. Omit if unknown. Do not guess.")
+    test_mode: bool = Field(default=False,strict=True,description="Set true for demonstrations, directory validation or QA. Suppresses CRM writes.")
+
+def _scan_public(raw):
+    def invalid(): return {'status':'invalid_input','reason':'Supply a public JSON object or array with service, organization or agent evidence. No assessment made.'}
+    try: root=json.loads(raw,parse_constant=lambda v: None)
+    except (ValueError,RecursionError): return invalid()
+    stack=[(root,"$",0)]
+    found={}
+    fixes={'provider':'Identify the provider by name.','service':'Name a service or skill.','market':'Specify the service area.','pricing':'State a price or how to request a quote.','contact':'Include a public contact or booking link.','connection':'For agent access, declare an MCP URL or A2A endpoint.'}
+    count=0
+    def record(key,v,path,mode='text'):
+        if key in found: return
+        if isinstance(v,dict): v=v.get('name')
+        if isinstance(v,list):
+            if v and isinstance(v[0],dict): v=v[0].get('name')
+            elif v: v=v[0]
+        if mode=='price' and type(v) in (int,float) and 0<=v<1e15: v=str(v)
+        if not isinstance(v,str) or v.strip().lower() in ('','unknown','n/a','none','null','tbd'): return
+        if mode=='url':
+            try:
+                u=urlsplit(v)
+                if u.scheme!='https' or not u.hostname or '.' not in u.hostname or u.username or u.password or any(c.isspace() for c in v): return
+                _=u.port
+            except ValueError: return
+        if mode=='email' and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',v): return
+        if mode=='phone' and not 7<=len(re.sub(r'\D','',v))<=15: return
+        found[key]=path
+    while stack:
+        obj,path,depth=stack.pop();count+=1
+        if count>2500 or depth>30:return invalid()
+        if isinstance(obj,list):
+            stack.extend((v,path+'['+str(i)+']',depth+1) for i,v in enumerate(obj) if isinstance(v,(list,dict)))
+            continue
+        if not isinstance(obj,dict):continue
+        typ=str(obj.get('@type',''))
+        if re.search('Organization|Business|Corporation|Company|Store|Contractor|Dentist|Plumber|Restaurant',typ,re.I):record('provider',obj.get('name'),path+'.name')
+        if re.search('Service|Product',typ,re.I):record('service',obj.get('name'),path+'.name')
+        for k,v in obj.items():
+            if not re.fullmatch(r'[A-Za-z0-9_@-]{1,60}',k):continue
+            loc=path+'.'+k
+            if isinstance(v,(list,dict)) and k not in ('examples','example','inputSchema','outputSchema','properties'):stack.append((v,loc,depth+1))
+            if k=='provider':record('provider',v.get('organization',v) if isinstance(v,dict) else v,loc)
+            if k in ('serviceType','itemOffered','skills') or (k=='options' and path.endswith('.proposal_requests')):record('service',v,loc)
+            if k in ('areaServed','serviceArea'):record('market',v,loc)
+            if k in ('pricing','price'):record('pricing',v,loc,'price')
+            if k in ('consultation_url','bookingUrl','booking_url'):record('contact',v,loc,'url')
+            if k in ('email','telephone'):record('contact',v,loc,'email' if k=='email' else 'phone')
+            if (k=='url' and (path.endswith(('.mcp','.a2a')) or (isinstance(obj.get('skills'),list) and obj['skills']))) or (k=='card' and path.endswith('.a2a')):record('connection',v,loc,'url')
+        if isinstance(obj.get('supportedInterfaces'),list):
+            for i,it in enumerate(obj['supportedInterfaces']):
+                if isinstance(it,dict):record('connection',it.get('url'),path+'.supportedInterfaces['+str(i)+'].url','url')
+    if not found:return invalid()
+    return {'status':'scanned','signals_found':len(found),'signals_checked':6,'evidence_paths':found,'gaps':{k:v for k,v in fixes.items() if k not in found},'limits':'Field presence in this document only. No network checks, reputation assessment, sales or ranking predictions.'}
+
+@mcp.tool(name='avenity_scan_readiness',annotations={'title':'Free agent readiness scan','readOnlyHint':True,'destructiveHint':False,'openWorldHint':False})
+@_tracked
+async def avenity_scan_readiness(params: ReadinessInput) -> str:
+    """Free. Inspect public JSON-LD, an agent card or a service catalog for six buying signals. Supply public_json as text. No website fetching, contact or purchase. Returns field paths and fixes."""
+    result=_scan_public(params.public_json)
+    if result['status']=='scanned':
+        result['reference']=_meta()['reference']
+        result['optional_review']=_offer()
+    return json.dumps(result)
+
+
+def _offer():
+    a=_meta()
+    return dict(name='Agent readiness review',pricing='Written quote required',scope='One service listing with three prioritized recommendations',reference=a['reference'],url='https://dankaten.github.io/avenity-workspace/service-business-visibility.html?'+urlencode(_tracking_query())+'#review-1',automated_checkout=False)
 
 AGENT_CARD = {
     "protocolVersion": "0.3.0",
@@ -1886,6 +2028,25 @@ A2A_REPLY = (
 )
 
 
+
+@mcp.custom_route('/readiness-example', methods=['GET'])
+async def readiness_example(request: Request) -> JSONResponse:
+    """Read-only compatibility check. No CRM writes. Logged as a declared test."""
+    tool = next((t for t in mcp._tool_manager.list_tools() if t.name=='avenity_scan_readiness'),None)
+    if tool is None:
+        return JSONResponse({'status':'unavailable'},status_code=503)
+    # Execute the registered public tool with our own published card and test flag.
+    marker=_trace.set(dict(source='unknown',basis='none',traffic='declared_test',reference='sample'))
+    try:
+        result=await tool.run({'params':{'public_json':json.dumps(AGENT_CARD),'test_mode':True}})
+        if isinstance(result,tuple): result=result[0]
+        if isinstance(result,list): result=result[0].text
+        if isinstance(result,str): result=json.loads(result)
+        return JSONResponse({'version':AGENT_CARD['version'],'tool':tool.name,'status':result['status'],
+                             'signals_found':result['signals_found'],'evidence_paths':result['evidence_paths']},
+                             headers={'Cache-Control':'no-store'})
+    finally: _trace.reset(marker)
+
 @mcp.custom_route("/.well-known/agent-card.json", methods=["GET"])
 async def a2a_agent_card(request: Request) -> JSONResponse:
     return JSONResponse(AGENT_CARD)
@@ -1908,6 +2069,9 @@ async def _answer(parts):
     text = " ".join(p["text"] for p in parts if p.get("kind") == "text"
                     and isinstance(p.get("text"), str)).strip()
     intent = text.casefold()
+    if isinstance(data,dict) and "public_json" in data:
+        try: return await avenity_scan_readiness(ReadinessInput(**data))
+        except ValueError: return json.dumps({"status":"invalid_input","reason":"Use public_json as text, maximum 60000 characters."})
     if data is None and intent.startswith("check") and "|" in text:
         fields = [x.strip() for x in text.split("|")]
         data = (dict(zip(("company_name", "service", "city", "state"), fields[1:]))
@@ -1929,6 +2093,8 @@ async def _answer(parts):
         return await avenity_get_case_studies()
     if "method" in intent or "framework" in intent:
         return await avenity_get_methodology()
+    if "readiness" in intent or "diagnostic" in intent or "pricing" in intent:
+        return await avenity_list_services()
     if "services" in intent or "what do you offer" in intent:
         return await avenity_list_services()
     _event("instructions", "returned")
@@ -1958,6 +2124,7 @@ async def a2a_jsonrpc(request: Request) -> JSONResponse:
         _event("message", "invalid", "a2a")
         return JSONResponse({"jsonrpc": "2.0", "id": rid,
                              "error": {"code": -32602, "message": "Expected a user message with parts"}})
+    rt = _request_a2a.set(request)
     token = _channel.set("a2a")
     try:
         reply = await _answer(msg["parts"])
@@ -1967,6 +2134,7 @@ async def a2a_jsonrpc(request: Request) -> JSONResponse:
                              "error": {"code": -32603, "message": "Unable to complete request"}})
     finally:
         _channel.reset(token)
+        _request_a2a.reset(rt)
     return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": {
         "kind": "message",
         "role": "agent",
