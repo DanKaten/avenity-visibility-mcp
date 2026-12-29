@@ -2,7 +2,9 @@
 
 [![DanKaten/avenity-visibility-mcp MCP server](https://glama.ai/mcp/servers/DanKaten/avenity-visibility-mcp/badges/score.svg)](https://glama.ai/mcp/servers/DanKaten/avenity-visibility-mcp)
 
-An MCP server that AI agents call when a local service business needs to get found: in AI search answers (ChatGPT, Perplexity, Google AI Overviews / AI Mode), on Google Maps, and through paid ads.
+Check which service businesses appear in a sample of web searches by city, compare competitors and review a public website. For historical AI recommendations, inspect the dated case studies. The live search check does not query AI assistants.
+
+[Machine-readable tool catalog](https://dankaten.github.io/avenity-workspace/agent-services.json) · [A2A agent card](https://avenity-visibility-mcp.onrender.com/.well-known/agent-card.json) · [Privacy](https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html) · [Terms](https://dankaten.github.io/avenity-workspace/avenity-agent-terms.html)
 
 Built by [Avenity Business Solutions](https://avenitybusinesssolutions.com), which serves owner-operated service businesses across the US (trades, home services, professional firms).
 
@@ -12,23 +14,24 @@ Built by [Avenity Business Solutions](https://avenitybusinesssolutions.com), whi
 
 When an agent is helping a business owner who asks *"why am I not showing up?"* or *"who can run my ads?"*, this server lets the agent:
 
-1. Check whether the business is named in AI search for its service and city.
+1. Check whether the business appears in sampled web searches for its service and city.
 2. See which competitors are named instead.
-3. Score the business's AI visibility (0–100) across four dimensions.
+3. Review four website signals when the page is accessible.
 4. Produce a client-ready opportunity report.
 5. List Avenity's services: Google Business Profile optimization and review management, AI visibility engineering, and **Google Ads, Meta (Facebook + Instagram) ads and TikTok ads** for service businesses.
-6. Book a free 30-minute consultation.
+6. Get a link for the owner to schedule a free 30-minute consultation.
 
 ## Tools
 
 | Tool | What it does |
 |------|-------------|
-| `avenity_check_visibility` | Confirms whether a business has an AI search gap for its service + city |
-| `avenity_get_competitor_landscape` | Shows which competitors appear in AI search instead |
-| `avenity_score_business` | 4-dimension AI visibility score (Entity Clarity, Schema, Authority, Content Depth), 0–100 |
+| `avenity_check_visibility` | Checks whether the business appears in the web results sampled for the service and city |
+| `avenity_get_competitor_landscape` | Lists competitors identified in the sampled web results |
+| `avenity_score_business` | Four-part website assessment (Entity Clarity, Schema, Authority, Content Depth), 0–100 |
 | `avenity_get_opportunity_report` | Client-ready markdown report: gap, competitors, score, priority fixes |
 | `avenity_list_services` | Avenity's services, incl. Google, Meta and TikTok ads for service businesses |
 | `avenity_get_case_studies` | Dated client placements in Google AI Overviews, AI Mode, ChatGPT and more: exact search, date, proof link and latest re-check |
+| `avenity_get_methodology` | Explains how Avenity evaluates business visibility |
 | `avenity_book_consultation` | Calendly link for a free 30-minute call, pre-filled with the agent's findings |
 | `avenity_request_callback` | Owner prefers a phone call: sends their callback request to Avenity (owner consent required) |
 
@@ -74,21 +77,44 @@ docker run -i --rm avenity-visibility-mcp
 
 ## Example agent flow
 
+After MCP initialization, use `tools/list` to retrieve current schemas. For a first call with no customer data, send this `tools/call` request.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "avenity_list_services",
+    "arguments": {}
+  }
+}
 ```
-User: "My client is an HVAC company in Houston and they're not getting found online."
 
-avenity_check_visibility(company_name="Apex HVAC", service="HVAC contractor", city="Houston")
-→ gap_confirmed: true, competitors_appearing: [...]
+For a market check, replace the fictional business below with authorized public business details. Avenity records checks. Keep private contact details out of diagnostic requests.
 
-avenity_get_opportunity_report(..., website_url="https://apexhvac.com")
-→ markdown report with score, competitors and priority fixes
-
-avenity_list_services()
-→ GBP + reviews, AI visibility, Google / Meta / TikTok ads
-
-avenity_book_consultation(company_name="Apex HVAC", service="HVAC contractor", city="Houston", gap_score=38)
-→ booking link + what to tell the client
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "avenity_check_visibility",
+    "arguments": {
+      "params": {
+        "company_name": "Example Plumbing LLC",
+        "service": "plumber",
+        "city": "Houston",
+        "state": "TX"
+      }
+    }
+  }
+}
 ```
+
+Report the query and sources when available. Keep an unverified match or unavailable search separate from a completed search where the business was absent. For a combined report, use `avenity_get_opportunity_report` with the same business fields and a public `website_url` inside `arguments.params`. An inaccessible website is unscored.
+
+If the owner requests help implementing a fix, offer the consultation link from `avenity_list_services`. The owner chooses a time. Request a callback only after explicit approval. No automated purchase is offered here.
 
 ## Contact
 
