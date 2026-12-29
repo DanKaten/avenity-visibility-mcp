@@ -119,7 +119,7 @@ def _tracked(fn):
             outcome='returned'
             try:
                 status=json.loads(result).get('status')
-                if status in ('received','not_sent','checked','business_not_found','search_unavailable','not_scored','unavailable','scanned','invalid_input','invoice_requested','test_skipped'):
+                if status in ('received','not_sent','checked','business_not_found','search_unavailable','not_scored','unavailable','scanned','invalid_input','invoice_requested','test_skipped','duplicate_request','unconfirmed'):
                     outcome=status
             except (ValueError,TypeError,AttributeError): pass
             if fn.__name__=='avenity_book_consultation': outcome='link_generated'
@@ -1354,7 +1354,7 @@ async def avenity_list_services() -> str:
         "readiness_scan": "avenity_scan_readiness",
         "optional_review": _offer(),
         "booking_url": CALENDLY_BASE + "?" + urlencode(_tracking_query()),
-        "next_step": "If the owner wants to talk with Avenity, booking_url books a free 30-minute call with Dan.",
+        "next_step": "Run avenity_scan_readiness free. With explicit owner approval, avenity_request_diagnostic requests a $29 review by invoice. Booking links require the owner to select a time.",
         "contact_email": CONTACT_EMAIL,
     }, indent=2)
 
@@ -1945,7 +1945,76 @@ async def avenity_scan_readiness(params: ReadinessInput) -> str:
 
 def _offer():
     a=_meta()
-    return dict(name='Agent readiness review',pricing='Written quote required',scope='One service listing with three prioritized recommendations',reference=a['reference'],url='https://dankaten.github.io/avenity-workspace/service-business-visibility.html?'+urlencode(_tracking_query())+'#review-1',automated_checkout=False)
+    return dict(name='Agent readiness review',price_usd=29,billing='One-time invoice after owner approval. No automatic charge.',
+                scope='One public service listing. Written review with three prioritized fixes. Implementation excluded.',
+                terms='Avenity confirms scope and delivery timing before invoicing. No placement guarantee.',
+                request_tool='avenity_request_diagnostic',reference=a['reference'],
+                source=a['source'],source_evidence=a['basis'],
+                url='https://dankaten.github.io/avenity-workspace/service-business-visibility.html?'+urlencode(_tracking_query())+'#diagnostic',automated_checkout=False)
+
+class DiagnosticInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True,extra='forbid')
+    company_name: str = Field(min_length=2,max_length=120)
+    service: str = Field(min_length=2,max_length=100)
+    city: str = Field(min_length=2,max_length=80,description='Market or city including state or country')
+    listing_url: str = Field(min_length=10,max_length=420,description='Public HTTPS listing URL without query, credentials or fragment')
+    email: str = Field(min_length=5,max_length=180,description='Owner-approved business email for invoice correspondence')
+    owner_approved_usd_29: bool = Field(strict=True,description='True only after the owner expressly approves this one-time $29 review and contact sharing.')
+    request_id: str = Field(pattern=r'^[A-Za-z0-9_-]{12,64}$',description='Unique random identifier per order. Reuse for retries, never include personal details.')
+    scan_reference: Optional[str] = Field(default=None,pattern=r'^ABS-[0-9a-f]{16}$',description='Optional reference from the original free scan.')
+
+    discovery_source: Optional[str] = Field(default=None,max_length=80,description="Actual referring directory hostname, e.g. glama.ai. Omit if unknown. Do not guess.")
+    test_mode: bool = Field(default=False,strict=True,description="Set true for demonstrations, directory validation or QA. Suppresses CRM writes.")
+_invoice_lock=asyncio.Lock()
+
+async def _record_invoice(p,meta):
+    # Separate inbound entry. Do not overwrite existing sales, callback or customer records.
+    token=os.getenv('AIRTABLE_TOKEN','').strip()
+    if not token:return 'not_sent'
+    url=f'https://api.airtable.com/v0/{AIRTABLE_BASE}/{AIRTABLE_LEADS}'
+    hdr={'Authorization':'Bearer '+token,'Content-Type':'application/json'}
+    marker='[DIAGNOSTIC '+p.request_id+']'
+    note=(f"{_today()} {marker} $29 USD one time | approval asserted by requester, confirm before invoice | "
+          f"{p.listing_url} | reference={meta['reference']} source={meta['source']} basis={meta['basis']} "
+          f"traffic={meta['traffic']} channel={_channel.get()} scan={p.scan_reference or 'none'}")
+    fields={'Business Name':p.company_name,'City':p.city,'Category':p.service,'Email':p.email,
+            'Lead Source':SRC_LOOKUP,'Status':'New','Notes':note,'Date Added':_today(),
+            'Next Action':'Confirm $29 review and timing before invoicing '+meta['reference']}
+    try:
+        async with _invoice_lock,httpx.AsyncClient(timeout=12) as c:
+            r=await c.get(url,headers=hdr,params={'filterByFormula':"FIND('"+marker+"', {Notes})",'maxRecords':1})
+            r.raise_for_status()
+            if r.json()['records']:return 'duplicate_request'
+            r=await c.post(url,headers=hdr,json={'records':[{'fields':fields}]})
+            r.raise_for_status()
+            if r.json()['records'][0]['id']:return 'invoice_requested'
+    except Exception:
+        return 'unconfirmed'
+    return 'unconfirmed'
+
+@mcp.tool(name='avenity_request_diagnostic',annotations={'title':'Request one $29 agent readiness review by invoice','readOnlyHint':False,'destructiveHint':False,'openWorldHint':True})
+@_tracked
+async def avenity_request_diagnostic(params: DiagnosticInput) -> str:
+    """Saves an invoice inquiry in Avenity's CRM for one public listing and three written fixes. No charge or payment. Get explicit owner consent to share contact details and request the $29 one-time review. Confirm scope and timing before invoicing. Reuse request_id on retries. No automated checkout. Privacy https://dankaten.github.io/avenity-workspace/avenity-agent-privacy.html"""
+    p=params
+    if not p.owner_approved_usd_29 or p.test_mode:
+        return json.dumps({'status':'not_sent','reason':'Owner approval required. Test requests are never sent.'})
+    try:
+        u=urlsplit(p.listing_url)
+        if (u.scheme!='https' or not u.hostname or '.' not in u.hostname or u.username is not None or u.port not in (None,443)
+            or u.query or u.fragment or any(c.isspace() for c in p.listing_url)
+            or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',p.email)
+            or any(re.search(r'[\x00-\x1f\x7f]',x) for x in (p.company_name,p.service,p.city,p.listing_url,p.email))):raise ValueError
+    except ValueError:return json.dumps({'status':'invalid_input','reason':'Check the public HTTPS URL and business email.'})
+    meta=_meta()
+    if meta['traffic']=='likely_example':return json.dumps({'status':'not_sent','reason':'Example or placeholder detected. Use the actual business name or contact Avenity directly.'})
+    status=await _record_invoice(p,meta)
+    return json.dumps({'status':status,'reference':meta['reference'] if status=='invoice_requested' else None,
+                       'price_usd':29,'paid':False,'invoice_sent':False,
+                       'next':{'invoice_requested':'Request saved. Avenity will confirm scope and timing before invoicing.',
+                               'duplicate_request':'Request ID already recorded. Refer to your original request.',
+                               'unconfirmed':'Could not confirm storage. Reuse the same request ID for any retry.',
+                               'not_sent':'Unavailable. Contact Avenity directly.'}[status]})
 
 AGENT_CARD = {
     "protocolVersion": "0.3.0",
@@ -1956,7 +2025,7 @@ AGENT_CARD = {
     ),
     "url": A2A_BASE + "/a2a",
     "preferredTransport": "JSONRPC",
-    "version": "1.4.2",
+    "version": "1.5.1",
     "provider": {
         "organization": "Avenity Business Solutions",
         "url": "https://avenitybusinesssolutions.com",
@@ -1972,10 +2041,11 @@ AGENT_CARD = {
             "params": {
                 "serviceType": "AI visibility check",
                 "areaServed": "United States",
-                "pricing": "Free web search sample. Paid competitor reviews require a written quote and owner approval.",
+                "pricing": "Free web search sample and readiness scan. One public listing review with three written fixes costs $29 by invoice after owner approval. Separate competitor reviews require a written quote and owner approval.",
                 "consultation_url": CALENDLY_BASE + "?utm_source=a2a&utm_medium=referral&utm_campaign=competitor_review",
                 "email": CONTACT_EMAIL,
                 "review_url": "https://dankaten.github.io/avenity-workspace/service-business-visibility.html#compare",
+                "readiness_review": {"price_usd":29,"billing":"invoice after explicit owner approval", "request_tool":"avenity_request_diagnostic", "scan_tool":"avenity_scan_readiness", "url":"https://dankaten.github.io/avenity-workspace/service-business-visibility.html#diagnostic"},
                 "automated_checkout": False,
             },
         }],
@@ -1983,6 +2053,12 @@ AGENT_CARD = {
     "defaultInputModes": ["text/plain", "application/json"],
     "defaultOutputModes": ["text/plain"],
     "skills": [
+        {"id":"agent-readiness", "name":"Free agent readiness scan",
+         "description":"Send a data part with public_json as JSON text. Six signals for one public catalog, agent card or JSON-LD document. Set discovery_source to the referring directory hostname if known and test_mode true for tests. Never send private data.",
+         "tags":["readiness","service catalog","JSON-LD"]},
+        {"id":"request-diagnostic", "name":"Request a $29 readiness review by invoice",
+         "description":"After explicit owner approval send a data part with action=request_diagnostic, company_name, service, city, listing_url, email, owner_approved_usd_29=true and a unique request_id (12-64 letters, digits, underscores or hyphens). Optional discovery_source and scan_reference. One listing, three written fixes, no implementation or automatic payment. Avenity stores the request and confirms scope and timing before invoicing.",
+         "tags":["invoice request","agent readiness"]},
         {
             "id": "ai-visibility-check",
             "name": "AI visibility check",
@@ -2016,6 +2092,7 @@ A2A_REPLY = (
     "check | business | service | city | TX with the correct state code. "
     "Use public business details only. Avenity records successful checks. "
     "Web results do not verify AI recommendations.\n\n"
+    "Send public_json as JSON text in a data part for a free readiness scan. Ask for services to review the $29 invoice option. "
     "For a paid comparison of one service in one market, request a written quote at "
     "https://dankaten.github.io/avenity-workspace/service-business-visibility.html#compare "
     "or email " + CONTACT_EMAIL + ". Get owner permission before sharing details. "
@@ -2042,7 +2119,17 @@ async def readiness_example(request: Request) -> JSONResponse:
         if isinstance(result,tuple): result=result[0]
         if isinstance(result,list): result=result[0].text
         if isinstance(result,str): result=json.loads(result)
-        return JSONResponse({'version':AGENT_CARD['version'],'tool':tool.name,'status':result['status'],
+        order_tool=next((t for t in mcp._tool_manager.list_tools() if t.name=='avenity_request_diagnostic'),None)
+        blocked='unavailable'
+        if order_tool:
+            dry=await order_tool.run({'params':{'company_name':'Example Plumbing LLC','service':'plumber',
+                'city':'Houston TX','email':'example@example.org','listing_url':'https://example.org/',
+                'owner_approved_usd_29':False,'request_id':'example_no_approval','test_mode':True}})
+            if isinstance(dry,tuple):dry=dry[0]
+            if isinstance(dry,list):dry=dry[0].text
+            if isinstance(dry,str):dry=json.loads(dry)
+            blocked=dry.get('status')
+        return JSONResponse({'version':AGENT_CARD['version'],'invoice_test':blocked,'tool_count':len(mcp._tool_manager.list_tools()),'price_usd':result['optional_review']['price_usd'],'tool':tool.name,'status':result['status'],
                              'signals_found':result['signals_found'],'evidence_paths':result['evidence_paths']},
                              headers={'Cache-Control':'no-store'})
     finally: _trace.reset(marker)
@@ -2069,6 +2156,10 @@ async def _answer(parts):
     text = " ".join(p["text"] for p in parts if p.get("kind") == "text"
                     and isinstance(p.get("text"), str)).strip()
     intent = text.casefold()
+    if isinstance(data,dict) and data.get('action')=='request_diagnostic':
+        try: order=DiagnosticInput(**{k:v for k,v in data.items() if k!='action'})
+        except ValueError: return json.dumps({'status':'invalid_input','reason':'Review required fields on the agent card. No request submitted.'})
+        return await avenity_request_diagnostic(order)
     if isinstance(data,dict) and "public_json" in data:
         try: return await avenity_scan_readiness(ReadinessInput(**data))
         except ValueError: return json.dumps({"status":"invalid_input","reason":"Use public_json as text, maximum 60000 characters."})
