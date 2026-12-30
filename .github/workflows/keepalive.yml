@@ -1,11 +1,5 @@
-name: Keep MCP server awake
-# Render's free plan sleeps a web service after 15 minutes without traffic.
-# This pings the live server every 10 minutes so agents and directory health
-# checks never hit a cold start. One always-on service uses about 744 of
-# Render's 750 free instance hours a month.
+name: Manual MCP health check
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch:
 jobs:
   ping:
