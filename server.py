@@ -2279,7 +2279,7 @@ _NEAR_RULES = [
 def _review_listing(brief):
     body=re.split(r"(?im)^\s*full listing text\s*:",brief,maxsplit=1)[-1]
     body=re.split(r"(?im)^\s*(target customer and service area|public booking link) \(optional\):",body,maxsplit=1)[0]
-    body=re.sub(r"(?im)^(public listing URL|buyer search):.*$","",body)
+    body=re.sub(r"(?im)^(public listing URL|business name|buyer search):.*$","",body)
     body=" ".join(body.split())
     if len(re.findall(r"\b\w+\b",re.sub(r"https?://\S+","",body)))<8 or len(body)>40000:
         return None
@@ -2346,13 +2346,18 @@ async def _pages(url):
 def _safe_quote(s):
     return re.sub(r"[^\w ,.()$@+:/%-]"," "," ".join(s.split()))[:340]
 
-def _classify(answer,domain,sources):
+def _classify(answer,domain,sources,brand=""):
     if not answer.strip():
         return "No usable answer returned."
     cited=any(_domain(u)==domain for u in sources if isinstance(u,str) and u.startswith("https://"))
     match=re.search(r"(?<![\w.-])(?:www\.)?"+re.escape(domain)+r"(?![\w.-])",answer,re.I)
     status="Domain absent from this answer"
     excerpt=answer[:280]
+    if brand and not match:
+        mention=re.search(r"(?<!\w)"+re.escape(brand)+r"(?!\w)",answer,re.I)
+        if mention:
+            status="Business name mentioned, domain absent and recommendation unconfirmed"
+            excerpt=answer[max(0,mention.start()-85):mention.end()+150]
     if match:
         line=answer[:match.start()].split("\n")[-1]+answer[match.start():].split("\n")[0]
         explicit=re.match(r"^\s*(?:[-*]|\d+[.)])?\s*RECOMMEND\s*[:|]",line,re.I)
@@ -2362,7 +2367,7 @@ def _classify(answer,domain,sources):
         excerpt=answer[max(0,match.start()-85):match.end()+150]
     return status+(". Matching source returned." if cited else ". No matching source confirmed.")+" Answer excerpt — "+chr(96)+_safe_quote(excerpt)+chr(96)
 
-async def _answer_check(name,keyname,query,domain):
+async def _answer_check(name,keyname,query,domain,brand):
     key=os.getenv(keyname)
     if not key:
         return name+" — unavailable (no API connection)."
@@ -2387,7 +2392,7 @@ async def _answer_check(name,keyname,query,domain):
             d=await _api("https://api.perplexity.ai/chat/completions",key,{"model":"sonar","messages":[{"role":"user","content":prompt}],"max_tokens":800})
             answer=d["choices"][0]["message"]["content"]
             sources=d.get("citations",[])
-        return name+" — "+_classify(answer,domain,sources)
+        return name+" — "+_classify(answer,domain,sources,brand)
     except Exception as e:
         print("near answer unavailable",name,type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
         return name+" — unavailable (request failed)."
@@ -2401,10 +2406,12 @@ async def _site_review(brief):
     target=re.search(r"(?im)^(?:buyer search|target customer and service area \(optional\)):[ \t]*([a-z0-9 ,&'()-]{5,110})[ \t]*$",brief)
     domain=_domain(url)
     providers=[("Tavily","TAVILY_API_KEY"),("OpenAI","OPENAI_API_KEY"),("Gemini","GEMINI_API_KEY"),("Perplexity","PERPLEXITY_API_KEY")]
+    identity=re.search(r"(?im)^business name:[ \t]*([\w &.,'-]{3,90})[ \t]*$",brief)
+    brand=identity[1].strip() if identity else ""
     checks=[]
-    if target and target[1].strip() and domain.split(".")[0] not in re.sub("[^a-z0-9]","",target[1].lower()):
+    if target and (not brand or brand.lower() not in target[1].lower()) and target[1].strip() and domain.split(".")[0] not in re.sub("[^a-z0-9]","",target[1].lower()):
         query="Which providers would you recommend for "+target[1].strip()+"?"
-        checks=[_answer_check(n,k,query,domain) for n,k in providers]
+        checks=[_answer_check(n,k,query,domain,brand) for n,k in providers]
     pages,*answers=await asyncio.gather(_pages(url),*checks)
     if not pages:
         return fallback and fallback+"\n\nWebsite crawl unsuccessful. No website findings or AI placement claimed."
@@ -2418,7 +2425,7 @@ async def _site_review(brief):
         report+="\n\n"+link+" — "+(", ".join(labels) or "No matches")
     if answers:
         report+="\n\n## Live API snapshot\n\n"+_safe_quote(query)+"\n\n"+"\n\n".join(answers)
-        report+="\n\nOne sample per connected API. A source link alone does not establish a recommendation. Brand-only references may be missed. Consumer apps and Google AI Overviews can differ."
+        report+="\n\nOne sample per connected API. A source link alone does not establish a recommendation. Only the supplied exact name and domain are checked. Variants may be missed. Consumer apps and Google AI Overviews can differ."
     else:
         report+="\n\nNo AI check run. Supply a public, unbranded service and location on the Buyer search line."
     return report
