@@ -2331,11 +2331,13 @@ async def _pages(url):
     try:
         data=await _api("https://api.tavily.com/crawl",os.environ["TAVILY_API_KEY"],
             {"url":url,"max_depth":1,"limit":4,"allow_external":False,"format":"text","timeout":12,
-             "exclude_paths":[".*/(login|admin|cart|checkout|account|logout)(/.*)?$"]})
+             "exclude_paths":[".*/(login|admin|cart|checkout|account|logout|privacy-policy|privacy|terms|terms-of-service|legal|cookie-policy|blog)(/.*)?$"]})
         pages={}
         for item in data["results"][:4]:
             link=_public_site(item.get("url",""))
             content=" ".join((item.get("raw_content") or "").split())[:9500]
+            if re.search(r"/(?:privacy|terms|cookies?|legal|disclaimer|blog)(?:[-./_]|$)",link,re.I):
+                continue
             if link and _domain(link)==_domain(url) and len(content)>65:
                 pages[link]=content
         return pages
