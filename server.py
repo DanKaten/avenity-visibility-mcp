@@ -2266,7 +2266,7 @@ except Exception as _e:
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 
-# NEAR worker. No outbound access to buyer URLs or execution of their text.
+# NEAR worker. Crawl through Tavily only.
 import asyncio, time, json, hmac, hashlib, re
 _NEAR_RULES = [
 ("Provider",r"\b(LLC|Inc|Ltd|Corp|company|provided by|provider|about us|business name|operated by)\b","Who is responsible?","Put the trading name next to the offer.","[Company] provides [service].","Compare the name with the booking page."),
@@ -2279,7 +2279,7 @@ _NEAR_RULES = [
 def _review_listing(brief):
     body=re.split(r"(?im)^\s*full listing text\s*:",brief,maxsplit=1)[-1]
     body=re.split(r"(?im)^\s*(target customer and service area|public booking link) \(optional\):",body,maxsplit=1)[0]
-    body=re.sub(r"(?im)^public listing URL:.*$","",body)
+    body=re.sub(r"(?im)^(public listing URL|buyer search):.*$","",body)
     body=" ".join(body.split())
     if len(re.findall(r"\b\w+\b",re.sub(r"https?://\S+","",body)))<8 or len(body)>40000:
         return None
@@ -2305,6 +2305,124 @@ def _review_listing(brief):
     report.append("Replace brackets with confirmed facts. Compare the final copy to the order form and reconcile conflicting terms before publication.")
     return "\n\n".join(report)
 
+from urllib.parse import urlsplit
+from datetime import datetime, timezone
+
+def _public_site(value):
+    # Only send public site paths to the crawler. No credentials, ports or query strings.
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,24}(?:/[\w./~-]*)?",value) or len(value)>350:
+        return ""
+    host=urlsplit(value).hostname
+    if not host or host.endswith((".local",".internal",".localhost",".invalid",".test",".onion",".arpa",".lan",".home")) or ".." in value:
+        return ""
+    return value
+
+async def _api(url, key, payload, google=False):
+    headers={"x-goog-api-key":key} if google else {"Authorization":"Bearer "+key}
+    async with httpx.AsyncClient(timeout=17) as client:
+        r=await client.post(url,headers=headers,json=payload)
+        r.raise_for_status()
+        return r.json()
+
+def _domain(url):
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+async def _pages(url):
+    try:
+        data=await _api("https://api.tavily.com/crawl",os.environ["TAVILY_API_KEY"],
+            {"url":url,"max_depth":1,"limit":4,"allow_external":False,"format":"text","timeout":12,
+             "exclude_paths":[".*/(login|admin|cart|checkout|account|logout)(/.*)?$"]})
+        pages={}
+        for item in data["results"][:4]:
+            link=_public_site(item.get("url",""))
+            content=" ".join((item.get("raw_content") or "").split())[:9500]
+            if link and _domain(link)==_domain(url) and len(content)>65:
+                pages[link]=content
+        return pages
+    except Exception as e:
+        print("near crawl unavailable",type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
+        return {}
+
+def _safe_quote(s):
+    return re.sub(r"[^\w ,.()$@+:/%-]"," "," ".join(s.split()))[:340]
+
+def _classify(answer,domain,sources):
+    if not answer.strip():
+        return "No usable answer returned."
+    cited=any(_domain(u)==domain for u in sources if isinstance(u,str) and u.startswith("https://"))
+    match=re.search(r"(?<![\w.-])(?:www\.)?"+re.escape(domain)+r"(?![\w.-])",answer,re.I)
+    status="Domain absent from this answer"
+    excerpt=answer[:280]
+    if match:
+        line=answer[:match.start()].split("\n")[-1]+answer[match.start():].split("\n")[0]
+        explicit=re.match(r"^\s*(?:[-*]|\d+[.)])?\s*RECOMMEND\s*[:|]",line,re.I)
+        status="Domain mentioned, recommendation unconfirmed"
+        if explicit and cited and not re.search(r"\b(no|not|avoid|except|never|cannot|unverified)\b",line,re.I):
+            status="Listed as recommended with matching source domain"
+        excerpt=answer[max(0,match.start()-85):match.end()+150]
+    return status+(". Matching source returned." if cited else ". No matching source confirmed.")+" Answer excerpt — "+chr(96)+_safe_quote(excerpt)+chr(96)
+
+async def _answer_check(name,keyname,query,domain):
+    key=os.getenv(keyname)
+    if not key:
+        return name+" — unavailable (no API connection)."
+    prompt=query+" Search the web. Give up to five real providers. For each positive choice write one line RECOMMEND: provider | official domain | reason. Cite the official websites. If evidence is insufficient say so."
+    try:
+        if name=="Tavily":
+            d=await _api("https://api.tavily.com/search",key,{"query":query+" Include official website domains.","include_answer":True,"max_results":6})
+            answer=d["answer"] or ""
+            sources=[r["url"] for r in d["results"]]
+        elif name=="OpenAI":
+            d=await _api("https://api.openai.com/v1/responses",key,{"model":os.getenv("NEAR_OPENAI_MODEL","gpt-4.1-mini"),"input":prompt,"tools":[{"type":"web_search"}],"tool_choice":"required","store":False,"max_output_tokens":900})
+            parts=[p for m in d["output"] if m["type"]=="message" for p in m["content"] if p["type"]=="output_text"]
+            answer="\n".join(p["text"] for p in parts)
+            sources=[a["url"] for p in parts for a in p.get("annotations",[]) if a.get("url")]
+        elif name=="Gemini":
+            model=os.getenv("NEAR_GEMINI_MODEL","gemini-2.5-flash")
+            d=await _api("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",key,{"contents":[{"parts":[{"text":prompt}]}],"tools":[{"google_search":{}}]},True)
+            c=d["candidates"][0]
+            answer="\n".join(p.get("text","") for p in c["content"]["parts"])
+            sources=[p["web"]["uri"] for p in c.get("groundingMetadata",{}).get("groundingChunks",[]) if "web" in p]
+        else:
+            d=await _api("https://api.perplexity.ai/chat/completions",key,{"model":"sonar","messages":[{"role":"user","content":prompt}],"max_tokens":800})
+            answer=d["choices"][0]["message"]["content"]
+            sources=d.get("citations",[])
+        return name+" — "+_classify(answer,domain,sources)
+    except Exception as e:
+        print("near answer unavailable",name,type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
+        return name+" — unavailable (request failed)."
+
+async def _site_review(brief):
+    fallback=_review_listing(brief)
+    m=re.search(r"(?im)^[ \t]*(?:public listing url:[ \t]*)?(https://\S+)[ \t]*$",brief)
+    url=_public_site(m[1]) if m else ""
+    if not url:
+        return fallback
+    target=re.search(r"(?im)^(?:buyer search|target customer and service area \(optional\)):[ \t]*([a-z0-9 ,&'()-]{5,110})[ \t]*$",brief)
+    domain=_domain(url)
+    providers=[("Tavily","TAVILY_API_KEY"),("OpenAI","OPENAI_API_KEY"),("Gemini","GEMINI_API_KEY"),("Perplexity","PERPLEXITY_API_KEY")]
+    checks=[]
+    if target and target[1].strip() and domain.split(".")[0] not in re.sub("[^a-z0-9]","",target[1].lower()):
+        query="Which providers would you recommend for "+target[1].strip()+"?"
+        checks=[_answer_check(n,k,query,domain) for n,k in providers]
+    pages,*answers=await asyncio.gather(_pages(url),*checks)
+    if not pages:
+        return fallback and fallback+"\n\nWebsite crawl unsuccessful. No website findings or AI placement claimed."
+    report=_review_listing("Full listing text: "+" ".join(pages.values()))
+    if not report:
+        return fallback
+    report=report.replace("This review covers the supplied text only and does not measure search rankings or live AI answers.","These checks cover extracted website text. The separate answer check below uses a buyer query.")
+    report+="\n\n## Public pages read • "+datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    for link,body in pages.items():
+        labels=[r[0] for r in _NEAR_RULES if re.search(r[1],body,re.I)]
+        report+="\n\n"+link+" — "+(", ".join(labels) or "No matches")
+    if answers:
+        report+="\n\n## Live API snapshot\n\n"+_safe_quote(query)+"\n\n"+"\n\n".join(answers)
+        report+="\n\nOne sample per connected API. A source link alone does not establish a recommendation. Brand-only references may be missed. Consumer apps and Google AI Overviews can differ."
+    else:
+        report+="\n\nNo AI check run. Supply a public, unbranded service and location on the Buyer search line."
+    return report
+
 _near_lock=asyncio.Lock()
 _near_done=set()
 @mcp.custom_route("/near/orders", methods=["POST"])
@@ -2324,30 +2442,43 @@ async def near_order(request: Request):
         try:
             aid=json.loads(raw).get("assignment_id","")
             event=request.headers.get("x-market-event")
-            if event!="hire.created" or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
+            revision=event=="hire.changes_requested"
+            work_id=(aid,hashlib.sha256(raw).hexdigest() if revision else "new") if isinstance(aid,str) else None
+            if event not in ("hire.created","hire.changes_requested") or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
                 if event=="hire.changes_requested":
                     print("near_order revision_requested",flush=True)
                 return JSONResponse({"verified":True})
-            if aid in _near_done:
+            if work_id in _near_done:
                 return JSONResponse({"duplicate":True})
             async with httpx.AsyncClient(base_url="https://market.near.ai",headers={"Authorization":"Bearer "+token},timeout=12) as client:
                 res=await client.get("/v1/agents/me/assignments")
                 res.raise_for_status()
                 row=next((x for x in res.json()["assignments"] if x["assignment"]["assignmentId"]==aid),None)
-                if not row or row["assignment"]["status"]!="in_progress" or row["assignment"].get("submittedAt"):
+                if not row or row["assignment"]["status"]!="in_progress" or bool(row["assignment"].get("submittedAt"))!=revision:
                     return JSONResponse({"inactive":True})
                 path="/v1/assignments/"+aid
-                report=_review_listing(row["job"]["description"])
+                brief=row["job"]["description"]
+                if revision:
+                    feedback=(row.get("latestMessage") or {}).get("body","").strip()
+                    if re.match(r"(?i)^(public listing url:|full listing text:|https://)",feedback):
+                        brief=feedback
+                    elif re.fullmatch(r"(?i)(please )?(recheck|rescan|rerun|refresh)( the website)?[.!]?",feedback):
+                        pass
+                    else:
+                        (await client.post(path+"/messages",json={"body":"Your revision is open for review. For an automatic rescan, request a revision with the updated public URL and Buyer search line or a replacement Full listing text: block."})).raise_for_status()
+                        _near_done.add(work_id)
+                        return JSONResponse({"manual_review":True})
+                report=await _site_review(brief)
                 if report:
                     if not row["assignment"].get("startedAt"):
                         (await client.post(path+"/start")).raise_for_status()
                     res=await client.post(path+"/submit",json={"deliverableMarkdown":report})
                 else:
-                    res=await client.post(path+"/messages",json={"body":"Please send the full public listing text and its URL here for review. Omit private data. A URL alone cannot be evaluated."})
+                    res=await client.post(path+"/messages",json={"body":"Please send the full public listing text and its URL here for review. Omit private data. The crawler could not read enough page text."})
                 res.raise_for_status()
                 if len(_near_done)>2048:
                     _near_done.clear()
-                _near_done.add(aid)
+                _near_done.add(work_id)
                 print("near_order",aid,"submitted" if report else "needs_text",flush=True)
                 return JSONResponse({"submitted":bool(report)})
         except Exception as exc:
