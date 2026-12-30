@@ -299,7 +299,7 @@ async def _airtable_upsert_lead(create_fields: dict, note: str,
     create_fields = {k: v for k, v in create_fields.items() if v not in (None, "")}
     update_fields = {k: v for k, v in (update_fields or {}).items() if v not in (None, "")}
     token = os.getenv("AIRTABLE_TOKEN", "").strip()
-    _CAPTURE_STATE["last_attempt"] = datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    _CAPTURE_STATE["last_attempt"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     if not token:
         _CAPTURE_STATE["last_error"] = "AIRTABLE_TOKEN not set"
         print("[lead-capture] write skipped", file=sys.stderr, flush=True)
@@ -2306,7 +2306,6 @@ def _review_listing(brief):
     return "\n\n".join(report)
 
 from urllib.parse import urlsplit
-from datetime import datetime, timezone
 
 def _public_site(value):
     # Only send public site paths to the crawler. No credentials, ports or query strings.
@@ -2421,7 +2420,7 @@ async def _site_review(brief):
     if not report:
         return fallback
     report=report.replace("This review covers the supplied text only and does not measure search rankings or live AI answers.","These checks cover extracted website text. The separate answer check below uses a buyer query.")
-    report+="\n\n## Public pages read • "+datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    report+="\n\n## Public pages read • "+datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     for link,body in pages.items():
         labels=[r[0] for r in _NEAR_RULES if re.search(r[1],body,re.I)]
         report+="\n\n"+link+" — "+(", ".join(labels) or "No matches")
