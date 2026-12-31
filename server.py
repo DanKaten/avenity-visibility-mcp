@@ -2273,8 +2273,8 @@ _NEAR_RULES = [
 ("Service",r"\b(we (offer|install|repair|provide|deliver|specialize|help)|services?(?! (?:firms?|providers?|businesses?|companies|area)\b)|installation|repairs?|reviews?|audits?|consulting|cleaning|inspection|maintenance|replacement|rentals?)\b","What exactly can I order?","Specify a deliverable and an exclusion.","Our [service] includes [deliverable]. [Exclusion] is quoted separately.","Can a new reader name the deliverable without another page?"),
 ("Coverage",r"\b(serving(?! \$)|serve(?! \$)|service area|available in|based in|nationwide|worldwide|remote|within \d+ miles|located in|county|internationally)\b","Can you serve my location?","Specify geography and delivery method.","We serve [cities or radius] by [delivery method].","Check one buyer inside and one outside that boundary."),
 ("Pricing",r"\b(?:free (?:(?:\d+[- ]minute|AI|visibility|initial|introductory|website|strategy) ){0,4}(?:audit|review|consultation|call|assessment)\b|pricing|prices?\b|service fees?\b|hourly rates?\b|flat fees?\b|starting (?:at|from)\b|(?:request|get|ask for|obtain) (?:a |an |your )?(?:free |custom )?(?:quote|estimate)\b|(?:custom|free|written) (?:quotes?|estimates?)\b|(?:costs?|fees?|rates?|from|only|pay)\s*:?\s*(?=\$|USD\b))|\$\s?\d[\d,]*(?:\.\d+)?\s*(?:/|per\s+|one[- ]time\b|flat\b|each\b|monthly\b|annually\b|for (?:a|an|the)\b|(?:review|audit|consultation|session|package|plan|diagnostic)\b)","How can I compare cost?","Show the billing unit or explain how to obtain a quote.","Request a quote with [scope] and [location]. We confirm [fees] before work starts.","Distinguish starting price from total cost."),
-("Contact",r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(tel:|mailto:)|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}|https?://\S{1,180}(contact|booking|schedule|quote|book)","Where can I reach you?","Provide a visible business contact beside the offer.","For [service], contact [business phone or email].","Check the contact route on mobile and verify the recipient."),
-("Booking",r"\b(book(ing)?|schedule|reserve|request (a |an )?(quote|estimate|appointment)|order now|hire now|make an appointment|apply now)\b","What commits me to a booking?","Distinguish an inquiry from a confirmed order.","Request [service] at [link]. Your booking is confirmed when [confirmation step].","Open the action signed out and check the service name before submitting.")
+("Contact",r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(tel:|mailto:)|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}|https?://\S{1,180}(contact|booking|schedule|quote|book)","Where can I reach you?","Check that the business contact is visible beside the offer.","For [service], contact [business phone or email].","Check the contact route on mobile and verify the recipient."),
+("Booking",r"\b(book(ing)?|schedule|reserve|request (a |an )?(quote|estimate|appointment)|order now|hire now|make an appointment|apply now)\b","What commits me to a booking?","Check whether the action sends an inquiry or confirms a booking.","Request [service] at [link]. Your booking is confirmed when [confirmation step].","Open the action signed out and check the service name before submitting.")
 ]
 def _checked_signal(name,pattern,body):
     for hit in re.finditer(pattern,body,re.I):
@@ -2315,10 +2315,12 @@ def _review_listing(brief,brand=""):
             pos=hit.start()
             excerpt=body[max(0,pos-70):hit.end()+70]
             excerpt=re.sub(r"[^\w .,()$@+-]"," ",excerpt)
-            context=f"Character {pos+1} in normalized text — "+chr(96)+excerpt+chr(96)
+            context=f"Character {pos+1} in normalized text. Matched wording — "+chr(96)+_safe_quote(hit[0])+chr(96)+" in "+chr(96)+excerpt+chr(96)
+            if name=="Contact":
+                context+=" This identifies contact wording only. Reachability and ownership are untested."
         if name=="Pricing" and hit and hit[0].lower().startswith("free "):
             context+=" Only the named introductory offer is described as free. Other fees are unverified."
-            fix="State where the free offer ends and paid work begins."
+            fix="Check whether the next step after the free offer costs anything. Ask for a written quote before approving paid work."
             check="Compare the named free offer with the terms on its sign-up page."
         evidence.append(f"**{name}** — {question}  \n{context}")
         priorities.append((bool(hit),name,fix,copy,check))
@@ -2327,7 +2329,7 @@ def _review_listing(brief,brand=""):
         f"**{count} of 6 signals detected** by automated wording checks. A match is a clue. Missing matches may reflect unusual wording. This review covers the supplied text only and does not measure search rankings or live AI answers.",
         "## Evidence by buyer question",*evidence,"## Three priorities"]
     for i,(found,name,fix,copy,check) in enumerate(sorted(priorities,key=lambda x:(x[0],("Pricing","Contact","Booking","Service","Provider","Coverage").index(x[1])))[:3],1):
-        why="The scan matched wording here. Verify it before relying on it." if found else "No pattern matched. Check the original page first."
+        why="Suggested check for a detected signal." if found else "No pattern matched. Check the original page first."
         report.append(f"### {i}. {name}\n{why} {fix}\n\n- [ ] {check}")
     report.append("Compare the final copy to the order form and reconcile conflicting terms before publication.")
     return "\n\n".join(report)
@@ -2400,6 +2402,7 @@ def _classify(answer,domain,sources,brand=""):
 async def _answer_check(name,keyname,query,domain,brand,records=None):
     key=os.getenv(keyname)
     if not key:
+        if records is not None: records[name]={"status":"no API connection"}
         return name+" — unavailable (no API connection)."
     prompt=query+" Search the web. Give up to five real providers. For each positive choice write one line RECOMMEND: provider | official domain | reason. Cite the official websites. If evidence is insufficient say so."
     try:
@@ -2423,9 +2426,12 @@ async def _answer_check(name,keyname,query,domain,brand,records=None):
             answer=d["choices"][0]["message"]["content"]
             sources=d.get("citations",[])
         if records is not None:
-            records[name]={"answer":answer[:3600],"source_hosts":[_domain(u) for u in sources[:12] if isinstance(u,str)]}
+            records[name]={"status":"returned","query":query,"answer":answer[:10000],"source_hosts":[_domain(u) for u in sources if isinstance(u,str) and u.startswith("https://")][:30]}
+            if len(answer)>10000 or len(sources)>30:
+                raise ValueError("Evidence too long")
         return name+" — "+_classify(answer,domain,sources,brand)
     except Exception as e:
+        if records is not None: records[name]={"status":"request failed"}
         print("near answer unavailable",name,type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
         return name+" — unavailable (request failed)."
 
@@ -2463,7 +2469,7 @@ async def _site_review(brief,evidence=None):
         report+="\n\n"+link+" — "+(", ".join(labels) or "No matches")
     if answers:
         report+="\n\n## Live API snapshot\n\n"+_safe_quote(query)+"\n\n"+"\n\n".join(answers)
-        report+="\n\nOne sample per connected API. A source link alone does not establish a recommendation. Only the supplied exact name and domain are checked. Variants may be missed. Consumer apps and Google AI Overviews can differ."
+        report+="\n\nOnly returned answers are sampled. API availability is shown separately for each provider. A source link alone does not establish a recommendation. Only the supplied exact name and domain are checked. Variants may be missed. Consumer apps and Google AI Overviews can differ."
     else:
         report+="\n\nNo AI check run. Supply a public, unbranded service and location on the Buyer search line."
     return report
