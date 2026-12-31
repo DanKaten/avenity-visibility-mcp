@@ -2119,7 +2119,8 @@ async def readiness_example(request: Request) -> JSONResponse:
     # Execute the registered public tool with our own published card and test flag.
     marker=_trace.set(dict(source='unknown',basis='none',traffic='declared_test',reference='sample'))
     try:
-        result=await tool.run({'params':{'public_json':json.dumps(AGENT_CARD),'test_mode':True}})
+        tag=_source(request.query_params.get('src')) if request else 'unknown'
+        result=await tool.run({'params':{'public_json':json.dumps(AGENT_CARD),'test_mode':True,'discovery_source':tag}})
         if isinstance(result,tuple): result=result[0]
         if isinstance(result,list): result=result[0].text
         if isinstance(result,str): result=json.loads(result)
@@ -2603,7 +2604,7 @@ def _follow(meta, p, req):
             previous.append(row)
             if row['traffic']!='unverified' and meta['traffic']=='unverified':meta['traffic']=row['traffic']
             break
-        if group and group==row.get('session') and row['basis'] in ('referrer','tag','reported','conflict'):
+        if group and group==row.get('session') and row['traffic']=='unverified' and row['basis'] in ('referrer','tag','reported','conflict'):
             previous.append(row)
     sources={r['source'] for r in [meta]+previous}-{'unknown'}
     if len(sources)>1 or any(r['basis']=='conflict' for r in [meta]+previous):
@@ -2742,6 +2743,8 @@ if __name__ == "__main__":
         mcp.settings.transport_security = TransportSecuritySettings(
             enable_dns_rebinding_protection=False
         )
+        if os.getenv('NEAR_AGENT_TOKEN'):
+            asyncio.run(_market_snapshot())
         mcp.run(transport="streamable-http")
     else:
         # Local mode — used by Claude Desktop
