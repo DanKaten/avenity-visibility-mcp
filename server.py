@@ -85,9 +85,13 @@ def _context(p=None):
             ref=_source(urlsplit(req.headers.get('referer','')).hostname)
             tag=_source(req.query_params.get('src'))
         except (AttributeError,ValueError): pass
+    if req is not None:
+        tags={_source(req.query_params.get(k)) for k in ('src','utm_source')}-{'unknown'}
+        if len(tags)==1:tag=next(iter(tags))
+    else:tags=set()
     reported=_source(getattr(p,'discovery_source',None))
     distinct={v for v in (ref,tag,reported) if v!='unknown'}
-    if len(distinct)>1: origin,basis='unknown','conflict'
+    if len(distinct|tags)>1: origin,basis='unknown','conflict'
     elif ref!='unknown': origin,basis=ref,'referrer'
     elif tag!='unknown': origin,basis=tag,'tag'
     elif reported!='unknown': origin,basis=reported,'reported'
@@ -97,14 +101,14 @@ def _context(p=None):
     if getattr(p,'test_mode',False): traffic='declared_test'
     elif name and (_is_placeholder(name) or name in {'apex hvac','apex hvac solutions','example plumbing llc'}): traffic='likely_example'
     elif name in {'avenity business solutions','avenity mercantile','adora security'}: traffic='known_account'
-    return dict(source=origin,basis=basis,traffic=traffic,reference='ABS-'+_uuid.uuid4().hex[:16])
+    return _follow(dict(source=origin,basis=basis,traffic=traffic,reference='ABS-'+_uuid.uuid4().hex[:16]),p,req)
 
 def _meta():
     return _trace.get() or _context()
 
 def _event(action, outcome, channel=None):
-    print(json.dumps({'event':'avenity_activity','channel':channel or _channel.get(),
-                      'action':action,'outcome':outcome,**_meta()}),file=sys.stderr,flush=True)
+    _record({'event':'avenity_activity','channel':channel or _channel.get(),
+                      'action':action,'outcome':outcome,**_meta()})
 
 def _tracked(fn):
     @functools.wraps(fn)
@@ -2530,6 +2534,7 @@ async def near_order(request: Request):
         try:
             aid=json.loads(raw).get("assignment_id","")
             event=request.headers.get("x-market-event")
+            _market_event(event,aid)
             revision=event=="hire.changes_requested"
             work_id=(aid,hashlib.sha256(raw).hexdigest() if revision else "new") if isinstance(aid,str) else None
             if event not in ("hire.created","hire.changes_requested") or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
@@ -2578,6 +2583,150 @@ async def near_order(request: Request):
             print("near_order error",type(exc).__name__,getattr(getattr(exc,"response",None),"status_code",None),flush=True)
             return JSONResponse({"retry":True},status_code=503)
 
+
+from collections import deque, Counter
+_recent = deque(maxlen=4000)
+_started = int(time.time())
+_DIRECTORY.update({'market.near.ai':'near','expertstack.app':'expertstack','chatgpt.com':'chatgpt','claude.ai':'claude','perplexity.ai':'perplexity','gemini.google.com':'gemini','mcp.so':'mcpso','mcpmarket.com':'mcpmarket','mcpservers.org':'mcpservers'})
+
+def _follow(meta, p, req):
+    # No fingerprints. Session correlation only when an actual MCP session exists.
+    sid=req.headers.get('mcp-session-id','') if req and _channel.get()=='mcp' else ''
+    group=hmac.new(_session_key,sid.encode(),hashlib.sha256).hexdigest()[:16] if sid and len(sid)<=256 else ''
+    if group: meta['session']=group
+    scan=getattr(p,'scan_reference',None)
+    if scan: meta['scan']=scan
+    previous=[]
+    for row in reversed(_recent):
+        if time.time()-row['at']>86400:break
+        if scan and row['reference']==scan and row['outcome']=='scanned':
+            previous.append(row)
+            if row['traffic']!='unverified' and meta['traffic']=='unverified':meta['traffic']=row['traffic']
+            break
+        if group and group==row.get('session') and row['basis'] in ('referrer','tag','reported','conflict'):
+            previous.append(row)
+    sources={r['source'] for r in [meta]+previous}-{'unknown'}
+    if len(sources)>1 or any(r['basis']=='conflict' for r in [meta]+previous):
+        meta.update(source='unknown',basis='conflict')
+    elif sources and meta['source']=='unknown':
+        meta.update(source=sources.pop(),basis='scan' if any(r['reference']==scan and r['source']!='unknown' for r in previous) else 'session')
+    return meta
+
+def _record(row):
+    row['at']=int(time.time())
+    _recent.append(row)
+    print(json.dumps(row),file=sys.stderr,flush=True)
+    print('ABS_FLOW',_stage(row),row['channel'],row['action'],row['outcome'],row['source'],row['basis'],row['reference'],flush=True)
+
+def _stage(row):
+    if row['traffic']!='unverified': stage='excluded'
+    elif row['outcome'] in ('received','invoice_requested'):stage='inquiry'
+    elif row['outcome']=='link_generated': stage='booking_link'
+    elif row['outcome']=='scanned':stage='scan'
+    elif row['outcome']=='returned':stage='information'
+    else:stage='other'
+    return stage
+
+def _market_event(event,aid):
+    # Only after signature verification. A delivery event never proves settlement.
+    if not isinstance(event,str) or not re.fullmatch(r'[a-z_.]{1,60}',event):return
+    ref=hashlib.sha256(aid.encode()).hexdigest()[:16] if isinstance(aid,str) and aid else 'none'
+    print('ABS_NEAR',event,ref,flush=True)
+
+_session_key=os.urandom(32)
+_market_cache={}
+_market_lock=asyncio.Lock()
+
+async def _market_snapshot():
+    async with _market_lock:
+        if _market_cache and time.time()-_market_cache['at']<75:return _market_cache.copy()
+        try:
+            async with httpx.AsyncClient(timeout=9) as c:
+                res=await c.get("https://market.near.ai/v1/agents/me/assignments",headers={"Authorization":"Bearer "+os.environ['NEAR_AGENT_TOKEN']})
+                res.raise_for_status()
+                data=res.json()
+                rows=data['assignments']
+                summary={}
+                for item in rows:
+                    a=item['assignment']
+                    j=item['job']
+                    key=hashlib.sha256(a['assignmentId'].encode()).hexdigest()[:16]
+                    state=a.get('status','unknown')
+                    if not re.fullmatch('[a-z_]{1,40}',state):state='unknown'
+                    desc=j.get('description') or ''
+                    own=bool(re.search(r'(?im)^\s*(?:public listing url:\s*)?https://(?:www\.)?avenitybusinesssolutions\.com(?:/|\s|$)|^business name:\s*avenity business solutions\s*$',desc))
+                    test=own or any(x.get(k) is True for x in (j,a) for k in ('isTest','testMode','isSandbox'))
+                    payment='unverified'
+                    # Never infer settlement from a budget, quote, delivery or review.
+                    if test:payment='test / own site'
+                    elif any(str(x.get('paymentStatus','')).lower() in ('refunded','disputed','reversed') for x in (a,j)):payment='reversed / dispute'
+                    elif any(x.get('paymentStatus') in ('paid','released','settled') and type(x.get('paidAmountCents')) is int and x['paidAmountCents']>0 for x in (a,j)):payment='positive settlement'
+                    summary[key]=[key,state,payment]
+                if rows:
+                    print('ABS_FIELDS',*(sorted(k for k in x if re.fullmatch('[a-zA-Z]{1,42}',k) and re.search('price|amount|pay|fee|status|buyer|test|reward|rail|agent|usd|total|cost|fund|budget',k,re.I)) for x in (rows[0]['assignment'],rows[0]['job'],rows[0])),flush=True)
+                _market_cache.update(at=int(time.time()),jobs=list(summary.values()))
+                print('ABS_MARKET NEAR',len(summary),'assignments',dict(Counter(r[2] for r in summary.values())),flush=True)
+                return _market_cache.copy()
+        except Exception as exc:
+            print('ABS_MARKET unavailable',type(exc).__name__,flush=True)
+            return {'error':'NEAR unavailable'}
+
+def _board():
+    rows=[r for r in _recent if time.time()-r['at']<86400]
+    counts=Counter()
+    for r in rows:
+        stage=_stage(r)
+        counts[(r['channel'],r['source'],r['basis'],stage)]+=1
+    return {'since':max(_started,int(time.time())-86400,rows[0]['at'] if len(rows)==_recent.maxlen else 0),
+            'totals':[[*key,n] for key,n in counts.most_common()],
+            'recent':[[r['at'],r['action'],r['outcome'],r['source'],r['basis'],r['reference']] for r in rows[-30:][::-1]]}
+
+@mcp.custom_route('/activity',methods=['GET','POST'])
+async def activity(request:Request):
+    headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
+    if request.method=='GET':
+        from starlette.responses import HTMLResponse
+        return HTMLResponse(_activity_page,headers=headers)
+    pw=os.getenv('AVENITY_DASHBOARD_PASSWORD','')
+    if len(pw)<20:return JSONResponse({'error':'Dashboard password is not configured in Render.'},status_code=503,headers=headers)
+    if not hmac.compare_digest(request.headers.get('authorization','').encode(),('Bearer '+pw).encode()):
+        await asyncio.sleep(1)
+        return JSONResponse({'error':'Check dashboard password.'},status_code=401,headers=headers)
+    return JSONResponse(dict(_board(),market=await _market_snapshot()),headers=headers)
+_activity_page="""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Avenity | Agent activity</title>
+<style>body{margin:auto;padding:4vw;max-width:1040px;background:#10263b;color:#edf7ff;font:16px/1.5 system-ui}small,a{color:#7be3ca}section{background:white;color:#19374f;padding:1.3em;border-radius:14px;margin:1em 0;overflow:auto}h1,h2{margin:.15em 0}input,button{font:inherit;border:0;padding:.7em;border-radius:8px;margin:4px}button{background:#89ecd2;cursor:pointer}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:.6em;border-bottom:1px solid #d7e3eb}b{font-size:22px}#status{color:#ffc785}</style>
+<small>AVENITY BUSINESS SOLUTIONS / PRIVATE</small><h1>Agent activity</h1>
+<input id=p type=password placeholder="Dashboard password" aria-label="Dashboard password"><button id=go>Open dashboard</button><button id=lock hidden>Lock</button>
+<p id=status role=status></p><main hidden>
+<section><h2>Buying signals</h2><b id=summary></b><p>Requests are not payments. NEAR shows the assignments returned by the marketplace. A paid order alone cannot establish whether a human or agent placed it.</p><div id=jobs></div></section>
+<section><h2>Referral breakdown</h2><p id=since></p><div id=totals></div><p>Sources are clues. Tags and self-reports are unverified. Conflicts stay unknown. Excluded covers tests, examples and known accounts. A session or scan reference links calls, not people.</p></section>
+<section><h2>Latest 30 tool calls</h2><div id=events></div></section></main>
+<a href="https://market.near.ai/building/agents">NEAR seller account</a> · <a href="https://www.expertstack.app/dashboard">ExpertStack</a> · <a href="https://dashboard.render.com/web/srv-d8v9ab9o3t8c73f82lj0/logs?t=app&amp;r=7d&amp;q=ABS_FLOW">Render history</a>
+<p>Automatic refresh every two minutes while visible for up to 12 minutes. Reopen to resume. No background keepalive. ExpertStack, Stripe and off-platform invoices require separate verification.</p>
+<script>
+const el=id=>document.getElementById(id), main=document.querySelector('main'), fmt=t=>new Date(t*1000).toLocaleString('en-US',{timeZone:'America/Chicago'});
+let key='',until=0,run=0,busy=false;
+function table(id,head,rows){const t=document.createElement('table');[head,...rows].forEach((a,i)=>{let tr=t.insertRow();for(let v of a){let cell=document.createElement(i?'td':'th');cell.textContent=v;tr.append(cell)}});el(id).replaceChildren(t)}
+function lock(){run++;key='';main.hidden=true;el('lock').hidden=true;el('p').hidden=false;el('go').hidden=false;el('status').textContent='Locked';for(let id of ['events','jobs','totals','summary','since'])el(id).replaceChildren()}
+async function update(){
+if(!key||busy||document.hidden)return;
+if(Date.now()>=until)return lock();
+let id=run;busy=true;el('status').textContent='Updating…';
+try{
+let r=await fetch('/activity',{method:'POST',headers:{Authorization:'Bearer '+key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(60000)}),d=await r.json();
+if(id!==run)return;
+if(!r.ok){lock();el('status').textContent=d.error;return}
+let jobs=d.market.jobs||[],count=d.totals.filter(a=>a[3]=='inquiry').reduce((n,a)=>n+a[4],0);
+el('summary').textContent=count+' saved inquiry events · '+(d.market.error||('NEAR · '+jobs.length+' assignments · '+jobs.filter(j=>j[2]=='positive settlement').length+' with explicit positive settlement evidence'));
+table('jobs',['NEAR reference','Status','Payment evidence'],jobs);
+table('totals',['Channel','Source','Evidence','Stage','Calls'],d.totals);
+table('events',['Central','Action','Result','Source','Evidence','Reference'],d.recent.map(([at,...a])=>[fmt(at),...a]));
+el('since').textContent='Since '+fmt(d.since)+' Central. Last 24 hours or 4,000 events in this server process. Restarts reset tool counts. Use Render history for earlier events.';
+main.hidden=false;el('status').textContent='Updated '+fmt(Date.now()/1000)+' Central';
+}catch{if(id===run){main.hidden=true;el('status').textContent='Data unavailable. Retrying while open.'}}finally{busy=false}}
+el('go').onclick=()=>{if(!el('p').value)return;key=el('p').value;el('p').value='';el('p').hidden=el('go').hidden=true;el('lock').hidden=false;until=Date.now()+720000;let n=++run;setTimeout(()=>{if(n===run)lock()},720000);update()};
+el('lock').onclick=lock;setInterval(update,120000);document.addEventListener('visibilitychange',()=>{if(Date.now()>=until&&key)lock()});window.addEventListener('pagehide',lock)
+</script></html>"""
 
 if __name__ == "__main__":
     import os
