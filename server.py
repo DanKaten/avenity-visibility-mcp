@@ -2535,7 +2535,9 @@ async def near_order(request: Request):
         try:
             aid=json.loads(raw).get("assignment_id","")
             event=request.headers.get("x-market-event")
-            _market_event(event,aid)
+            _market_event(event,aid,json.loads(raw))
+            if isinstance(event,str) and re.fullmatch(r'[a-z_.]{1,60}',event) and event!='webhook.ping':print('ABS_NEAR',event,flush=True)
+            if event=='webhook.ping':print('ABS_NEAR ping',flush=True)
             revision=event=="hire.changes_requested"
             work_id=(aid,hashlib.sha256(raw).hexdigest() if revision else "new") if isinstance(aid,str) else None
             if event not in ("hire.created","hire.changes_requested") or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
@@ -2628,11 +2630,41 @@ def _stage(row):
     else:stage='other'
     return stage
 
-def _market_event(event,aid):
-    # Only after signature verification. A delivery event never proves settlement.
-    if not isinstance(event,str) or not re.fullmatch(r'[a-z_.]{1,60}',event):return
-    ref=hashlib.sha256(aid.encode()).hexdigest()[:16] if isinstance(aid,str) and aid else 'none'
-    print('ABS_NEAR',event,ref,flush=True)
+_signals={}
+def _signal(key,event,amount=None,own=False):
+    if key not in _signals:
+        if len(_signals)>=2000:_signals.pop(next(iter(_signals)))
+        _signals[key]=set()
+    flags=_signals[key]
+    flags.add(event)
+    if own:flags.add('own')
+    if re.fullmatch(r'[0-9]{1,16}(?:\.[0-9]{1,24})?',str(amount)):
+        flags.add('funded' if re.search('[1-9]',str(amount)) else 'zero')
+    if flags & {'hire.refunded','hire.disputed','hire.dispute_resolved'}:return 'refund / dispute review'
+    if flags & {'own','zero'}:return 'test / no external funds verified'
+    if 'funded' in flags:
+        return 'funded and accepted' if 'hire.accepted' in flags else 'positive escrow / release unverified'
+    return 'unverified'
+
+def _market_event(event,aid,data):
+    if data.get('event')!=event or not isinstance(event,str):return
+    if event=='quote.requested':aid=data.get('job_id')
+    if not isinstance(aid,str) or not aid or event not in ('quote.requested','hire.created','hire.accepted','hire.refunded','hire.disputed','hire.dispute_resolved'):return
+    key=hashlib.sha256(aid.encode()).hexdigest()[:16]
+    if event=='quote.requested':key='quote-'+key
+    if event in _signals.get(key,set()):return
+    own='avenitybusinesssolutions.com' in str(data.get('description','')).lower()
+    result=_signal(key,event,data.get('amount') if event=='hire.created' else None,own)
+    print('ABS_BUYER NEAR',key,event,result,flush=True)
+
+def _merge(market):
+    rows={r[0]:r for r in market.get('jobs',[])}
+    for key,flags in _signals.items():
+        state=rows[key][1] if key in rows else 'event only'
+        if 'quote.requested' in flags:state='quote requested'
+        elif 'hire.accepted' in flags:state='accepted'
+        rows[key]=[key,state,_signal(key,'seen')]
+    return dict(market,jobs=list(rows.values()))
 
 _session_key=os.urandom(32)
 _market_cache={}
@@ -2657,14 +2689,8 @@ async def _market_snapshot():
                     desc=j.get('description') or ''
                     own=bool(re.search(r'(?im)^\s*(?:public listing url:\s*)?https://(?:www\.)?avenitybusinesssolutions\.com(?:/|\s|$)|^business name:\s*avenity business solutions\s*$',desc))
                     test=own or any(x.get(k) is True for x in (j,a) for k in ('isTest','testMode','isSandbox'))
-                    payment='unverified'
-                    # Never infer settlement from a budget, quote, delivery or review.
-                    if test:payment='test / own site'
-                    elif any(str(x.get('paymentStatus','')).lower() in ('refunded','disputed','reversed') for x in (a,j)):payment='reversed / dispute'
-                    elif any(x.get('paymentStatus') in ('paid','released','settled') and type(x.get('paidAmountCents')) is int and x['paidAmountCents']>0 for x in (a,j)):payment='positive settlement'
+                    payment=_signal(key,'assignment',a.get('escrowAmount'),test)
                     summary[key]=[key,state,payment]
-                if rows:
-                    print('ABS_FIELDS',*(sorted(k for k in x if re.fullmatch('[a-zA-Z]{1,42}',k) and re.search('price|amount|pay|fee|status|buyer|test|reward|rail|agent|usd|total|cost|fund|budget',k,re.I)) for x in (rows[0]['assignment'],rows[0]['job'],rows[0])),flush=True)
                 _market_cache.update(at=int(time.time()),jobs=list(summary.values()))
                 print('ABS_MARKET NEAR',len(summary),'assignments',dict(Counter(r[2] for r in summary.values())),flush=True)
                 return _market_cache.copy()
@@ -2693,13 +2719,13 @@ async def activity(request:Request):
     if not hmac.compare_digest(request.headers.get('authorization','').encode(),('Bearer '+pw).encode()):
         await asyncio.sleep(1)
         return JSONResponse({'error':'Check dashboard password.'},status_code=401,headers=headers)
-    return JSONResponse(dict(_board(),market=await _market_snapshot()),headers=headers)
+    return JSONResponse(dict(_board(),market=_merge(await _market_snapshot())),headers=headers)
 _activity_page="""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Avenity | Agent activity</title>
 <style>body{margin:auto;padding:4vw;max-width:1040px;background:#10263b;color:#edf7ff;font:16px/1.5 system-ui}small,a{color:#7be3ca}section{background:white;color:#19374f;padding:1.3em;border-radius:14px;margin:1em 0;overflow:auto}h1,h2{margin:.15em 0}input,button{font:inherit;border:0;padding:.7em;border-radius:8px;margin:4px}button{background:#89ecd2;cursor:pointer}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:.6em;border-bottom:1px solid #d7e3eb}b{font-size:22px}#status{color:#ffc785}</style>
 <small>AVENITY BUSINESS SOLUTIONS / PRIVATE</small><h1>Agent activity</h1>
 <input id=p type=password placeholder="Dashboard password" aria-label="Dashboard password"><button id=go>Open dashboard</button><button id=lock hidden>Lock</button>
 <p id=status role=status></p><main hidden>
-<section><h2>Buying signals</h2><b id=summary></b><p>Requests are not payments. NEAR shows the assignments returned by the marketplace. A paid order alone cannot establish whether a human or agent placed it.</p><div id=jobs></div></section>
+<section><h2>Buying signals</h2><b id=summary></b><p>Requests are not payments. NEAR shows the assignments returned by the marketplace. A funded hire with signed acceptance is a buying signal. Verify payout separately. NEAR does not identify the original referring directory or distinguish human from agent buyers. Signed events reset on restart.</p><div id=jobs></div></section>
 <section><h2>Referral breakdown</h2><p id=since></p><div id=totals></div><p>Sources are clues. Tags and self-reports are unverified. Conflicts stay unknown. Excluded covers tests, examples and known accounts. A session or scan reference links calls, not people.</p></section>
 <section><h2>Latest 30 tool calls</h2><div id=events></div></section></main>
 <a href="https://market.near.ai/building/agents">NEAR seller account</a> · <a href="https://www.expertstack.app/dashboard">ExpertStack</a> · <a href="https://dashboard.render.com/web/srv-d8v9ab9o3t8c73f82lj0/logs?t=app&amp;r=7d&amp;q=ABS_FLOW">Render history</a>
@@ -2718,7 +2744,7 @@ let r=await fetch('/activity',{method:'POST',headers:{Authorization:'Bearer '+ke
 if(id!==run)return;
 if(!r.ok){lock();el('status').textContent=d.error;return}
 let jobs=d.market.jobs||[],count=d.totals.filter(a=>a[3]=='inquiry').reduce((n,a)=>n+a[4],0);
-el('summary').textContent=count+' saved inquiry events · '+(d.market.error||('NEAR · '+jobs.length+' assignments · '+jobs.filter(j=>j[2]=='positive settlement').length+' with explicit positive settlement evidence'));
+el('summary').textContent=count+' saved inquiry events · '+(d.market.error||('NEAR · '+jobs.filter(j=>j[1]=='quote requested').length+' quote requests · '+jobs.filter(j=>j[2].startsWith('positive escrow')).length+' with escrow to verify · '+jobs.filter(j=>j[2]=='funded and accepted').length+' funded and accepted'));
 table('jobs',['NEAR reference','Status','Payment evidence'],jobs);
 table('totals',['Channel','Source','Evidence','Stage','Calls'],d.totals);
 table('events',['Central','Action','Result','Source','Evidence','Reference'],d.recent.map(([at,...a])=>[fmt(at),...a]));
