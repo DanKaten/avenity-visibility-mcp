@@ -2520,12 +2520,10 @@ async def near_order(request: Request):
         or abs(time.time()-int(stamp))>300 or not re.fullmatch("[a-f0-9]{64}",sig)
         or not hmac.compare_digest(hmac.new(secret.encode(),stamp.encode()+b"."+raw,hashlib.sha256).hexdigest(),sig)):
         return JSONResponse({"verified":False},status_code=401)
-    return await _process_order(token,raw,request.headers.get("x-market-event"))
-
-async def _process_order(token,raw,event):
     async with _near_lock:
         try:
             aid=json.loads(raw).get("assignment_id","")
+            event=request.headers.get("x-market-event")
             revision=event=="hire.changes_requested"
             work_id=(aid,hashlib.sha256(raw).hexdigest() if revision else "new") if isinstance(aid,str) else None
             if event not in ("hire.created","hire.changes_requested") or not re.fullmatch("[a-zA-Z0-9_-]{1,100}",aid or ""):
@@ -2575,23 +2573,6 @@ async def _process_order(token,raw,event):
             return JSONResponse({"retry":True},status_code=503)
 
 
-async def _recover_two_tests():
-    try:
-        if datetime.datetime.now(datetime.timezone.utc).isoformat()>"2026-12-31T15:20:00":
-            return
-        token=os.environ["NEAR_AGENT_TOKEN"]
-        allowed={"ae81e364e395b815df86d52e70ae61ede33ff88b3f55fc4fd33598014391a9a4","ea5d1f9be2147a7726d6227dd7c8e2751f5e1003a8a2898d48f4181dfd871b0c"}
-        async with httpx.AsyncClient(base_url="https://market.near.ai",headers={"Authorization":"Bearer "+token},timeout=12) as client:
-            res=await client.get("/v1/agents/me/assignments")
-            res.raise_for_status()
-            for row in res.json()["assignments"]:
-                aid=row["assignment"]["assignmentId"]
-                if hashlib.sha256(aid.encode()).hexdigest() in allowed:
-                    allowed.remove(hashlib.sha256(aid.encode()).hexdigest())
-                    await _process_order(token,json.dumps({"assignment_id":aid}).encode(),"hire.created")
-    except Exception as exc:
-        print("near_test_recheck",type(exc).__name__,flush=True)
-
 if __name__ == "__main__":
     import os
     transport = os.getenv("MCP_TRANSPORT", "stdio")
@@ -2606,7 +2587,6 @@ if __name__ == "__main__":
         mcp.settings.transport_security = TransportSecuritySettings(
             enable_dns_rebinding_protection=False
         )
-        asyncio.run(_recover_two_tests())
         mcp.run(transport="streamable-http")
     else:
         # Local mode — used by Claude Desktop
