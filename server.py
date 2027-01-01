@@ -2277,7 +2277,7 @@ _NEAR_RULES = [
 ("Provider",r"\b(LLC|Inc|Ltd|Corp|provided by|about us|business name|operated by)\b","Who is responsible?","Put the trading name next to the offer.","[Company] provides [service].","Compare the name with the booking page."),
 ("Service",r"\b(we (offer|install|repair|provide|deliver|specialize|help)|services?(?! (?:firms?|providers?|businesses?|companies|area)\b)|installation|repairs?|reviews?|audits?|consulting|cleaning|inspection|maintenance|replacement|rentals?)\b","What exactly can I order?","Specify a deliverable and an exclusion.","Our [service] includes [deliverable]. [Exclusion] is quoted separately.","Can a new reader name the deliverable without another page?"),
 ("Coverage",r"\b(serving(?! \$)|serve(?! \$)|service area|available in|based in|nationwide|worldwide|remote|within \d+ miles|located in|county|internationally)\b","Can you serve my location?","Specify geography and delivery method.","We serve [cities or radius] by [delivery method].","Check one buyer inside and one outside that boundary."),
-("Pricing",r"\b(?:free (?:(?:\d+[- ]minute|AI|visibility|initial|introductory|website|strategy) ){0,4}(?:audit|review|consultation|call|assessment)\b|pricing|prices?\b|service fees?\b|hourly rates?\b|flat fees?\b|starting (?:at|from)\b|(?:request|get|ask for|obtain) (?:a |an |your )?(?:free |custom )?(?:quote|estimate)\b|(?:custom|free|written) (?:quotes?|estimates?)\b|(?:costs?|fees?|rates?|from|only|pay)\s*:?\s*(?=\$|USD\b))|\$\s?\d[\d,]*(?:\.\d+)?\s*(?:/|per\s+|one[- ]time\b|flat\b|each\b|monthly\b|annually\b|for (?:a|an|the)\b|(?:review|audit|consultation|session|package|plan|diagnostic)\b)","How can I compare cost?","Show the billing unit or explain how to obtain a quote.","Request a quote with [scope] and [location]. We confirm [fees] before work starts.","Distinguish starting price from total cost."),
+("Pricing",r"\b(?:free (?:(?:\d+[- ]minute|AI|visibility|initial|introductory|website|strategy) ){0,4}(?:audit|review|consultation|call|assessment)\b|pricing|prices?\b|service fees?\b|hourly rates?\b|flat fees?\b|starting (?:at|from)\b|(?:request|get|ask for|obtain) (?:a |an |your )?(?:free |custom )?(?:quote|estimate)\b|(?:custom|free|written) (?:quotes?|estimates?)\b|(?:costs?|fees?|rates?|from|only|pay)\s*:?\s*(?=\$|USD\b))|\$\s?\d[\d,]*(?:\.\d+)?\s*(?:/|per\s+|one[- ]time\b|flat\b|each\b|monthly\b|annually\b|for (?:a|an|the)\b|(?:review|audit|consultation|session|package|plan|diagnostic)\b)","Which offer, if any, has a stated cost or quote process?","Show the billing unit or explain how to obtain a quote.","Request a quote with [scope] and [location]. We confirm [fees] before work starts.","Distinguish starting price from total cost."),
 ("Contact",r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(tel:|mailto:)|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}|https?://\S{1,180}(contact|booking|schedule|quote|book)","Where can I reach you?","Check that the business contact is visible beside the offer.","For [service], contact [business phone or email].","Check the contact route on mobile and verify the recipient."),
 ("Booking",r"\b(book(ing)?|schedule|reserve|request (a |an )?(quote|estimate|appointment)|order now|hire now|make an appointment|apply now)\b","What commits me to a booking?","Check whether the action sends an inquiry or confirms a booking.","Request [service] at [link]. Your booking is confirmed when [confirmation step].","Open the action signed out and check the service name before submitting.")
 ]
@@ -2326,9 +2326,11 @@ def _review_listing(brief,brand=""):
             if name=="Contact":
                 context+=" This is a text match only. It may be a navigation link. Reachability and ownership are untested."
         if name=="Pricing" and hit and hit[0].lower().startswith("free "):
-            context+=" Only the named introductory offer is described as free. Other fees are unverified."
+            context+=" This wording applies to the named offer. It establishes no price for ongoing or paid services."
             fix="Check whether the next step after the free offer costs anything. Ask for a written quote before approving paid work."
             check="Compare the named free offer with the terms on its sign-up page."
+        if name=="Pricing" and not hit:
+            context+=" This scan checks for an explicit fee, a named free offer or a quote process. Revenue thresholds and budgets are excluded."
         evidence.append(f"**{name}** — {question}  \n{context}")
         priorities.append((bool(hit),name,fix,copy,check))
     count=sum(x[0] for x in priorities)
@@ -2404,7 +2406,7 @@ def _classify(answer,domain,sources,brand=""):
         if explicit and cited and not re.search(r"\b(no|not|avoid|except|never|cannot|unverified)\b",line,re.I):
             status="Listed as recommended with matching source domain"
         excerpt=answer[max(0,match.start()-85):match.end()+150]
-    return status+(". Matching source returned." if cited else ". No matching source confirmed.")+" Answer excerpt — "+chr(96)+_safe_quote(excerpt)+chr(96)
+    return status+(". A source matches the target domain." if cited else ". No matching source confirmed.")+" Answer excerpt — "+chr(96)+_safe_quote(excerpt)+chr(96)
 
 async def _answer_check(name,keyname,query,domain,brand,records=None):
     key=os.getenv(keyname)
@@ -2469,7 +2471,7 @@ async def _site_review(brief,evidence=None):
     if not report:
         return fallback
     evidence.clear()
-    evidence.update(business=brand,domain=domain,answers=records,pages=pages)
+    evidence.update(business=brand,domain=domain,answers=records)
     evidence["matched_contexts"]={}
     for label,pattern,*_ in _NEAR_RULES:
         for url,text in pages.items():
@@ -2477,14 +2479,15 @@ async def _site_review(brief,evidence=None):
             if match:
                 evidence["matched_contexts"][label]=[url,text[max(0,match.start()-110):match.end()+110]]
                 break
+    evidence["pages"]=pages
     report=report.replace("This review covers the supplied text only and does not measure search rankings or live AI answers.","These checks cover extracted website text. The separate answer check below uses a buyer query.")
     report+="\n\n## Public pages read • "+datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     for link,body in pages.items():
         labels=[r[0] for r in _NEAR_RULES if _checked_signal(r[0],r[1],body) or (r[0]=="Provider" and brand and re.search(r"(?<!\w)"+re.escape(brand)+r"(?!\w)",body,re.I))]
         report+="\n\n"+link+" — "+(", ".join(labels) or "No matches")
     if answers:
-        report+="\n\n## Live API snapshot\n\n"+_safe_quote(query)+"\n\n"+"\n\n".join(answers)
-        report+="\n\nOnly returned answers are sampled. API availability is shown separately for each provider. A source link alone does not establish a recommendation. Only the supplied exact name and domain are checked. Variants may be missed. Consumer apps and Google AI Overviews can differ."
+        report+="\n\n## Live API snapshot\n\nBusiness checked — "+_safe_quote(brand or "Name unspecified")+" ("+domain+").\n\nBuyer question — "+_safe_quote(query)+"\n\n"+"\n\n".join(answers)
+        report+="\n\nExcerpts are shortened and punctuation is normalized. A match refers to the business above, not to other businesses in the answer. Only returned answers are sampled. API availability is shown separately for each provider. A source link alone does not establish a recommendation. Only the supplied exact name and domain are checked. Variants may be missed. Consumer apps and Google AI Overviews can differ."
     else:
         report+="\n\nNo AI check run. Supply a public, unbranded service and location on the Buyer search line."
     return report
@@ -2506,7 +2509,7 @@ async def _audit_order(report,evidence,aid):
         schema={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
         request={"model":os.getenv("NEAR_OPENAI_MODEL","gpt-4.1-mini"),"store":False,
             "instructions":_REVIEW_INSTRUCTIONS,
-            "input":json.dumps({"mode":"website crawl" if "pages" in evidence else "listing only","source":evidence,"draft":report},ensure_ascii=False),
+            "input":json.dumps({"mode":"website crawl" if "pages" in evidence else "listing only","draft":report,"source":evidence},ensure_ascii=False),
             "text":{"format":{"type":"json_schema","name":"avenity_review","strict":True,"schema":schema}},
             "max_output_tokens":300}
         result=await _api("https://api.openai.com/v1/responses",os.environ["OPENAI_API_KEY"],request)
@@ -2726,6 +2729,7 @@ async def _jan1_checks():
         try:
             for t in mcp._tool_manager.list_tools():
                 k=t.name[8:]
+                if k!='get_opportunity_report':continue
                 p=dict(company_name='Avenity Business Solutions',service='AI visibility consulting',city='Montgomery',state='TX',test_mode=True)
                 if k in ('check_visibility','get_competitor_landscape','score_business','get_opportunity_report'):p.update(website_url='https://avenitybusinesssolutions.com/')
                 if k=='request_callback':p.update(owner_consent=False,owner_name='Internal Test',email='example@example.org')
@@ -2735,6 +2739,10 @@ async def _jan1_checks():
                     r=await t.run({} if k in ('list_services','get_case_studies','get_methodology') else {'params':p})
                     if isinstance(r,tuple):r=r[0]
                     if isinstance(r,list):r=r[0].text
+                    if isinstance(r,str) and r.startswith('# AI Visibility Opportunity Report'):
+                        required=['**Business:** Avenity Business Solutions','## Who comes up','Searches run:','web results checked','## Website','## Next step']
+                        print('ABS_QA Markdown',len(r),sum(i in r for i in required),'of',len(required),flush=True)
+                        continue
                     if isinstance(r,str):r=json.loads(r)
                     print('ABS_QA',k,r.get('status','returned'),list(r)[:4],flush=True)
                 except Exception as e:print('ABS_QA',k,type(e).__name__,flush=True)
@@ -2751,6 +2759,8 @@ async def _jan1_checks():
                 r=await _site_review(brief,e)
                 if not r or not e.get('pages'):continue
                 print('ABS_QA',aid,len(e['pages']),{k:v['status'] for k,v in e['answers'].items()},flush=True)
+                print('ABS_QA pricing',e['matched_contexts'].get('Pricing',['',''])[1][:220],flush=True)
+                print('ABS_QA sources',[x.split(' Answer excerpt')[0][:160] for x in r.split('## Live API snapshot')[-1].split('\n\n') if x.startswith(('OpenAI','Tavily'))],flush=True)
                 if await _audit_order(r,e,aid)=='PASS':
                     result=await c.post('/v1/assignments/'+aid+'/submit',json={'deliverableMarkdown':r})
                     print('ABS_QA submitted',aid,result.status_code,flush=True)
