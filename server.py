@@ -2326,7 +2326,7 @@ def _review_listing(brief,brand=""):
             if name=="Contact":
                 context+=" This is a text match only. It may be a navigation link. Reachability and ownership are untested."
         if name=="Pricing" and hit and hit[0].lower().startswith("free "):
-            context+=" This wording applies to the named offer. It establishes no price for ongoing or paid services."
+            context+=" Only the named introductory offer is described as free. Other fees are unverified."
             fix="Check whether the next step after the free offer costs anything. Ask for a written quote before approving paid work."
             check="Compare the named free offer with the terms on its sign-up page."
         if name=="Pricing" and not hit:
@@ -2506,12 +2506,14 @@ async def _audit_order(report,evidence,aid):
         if not evidence or report.count("### ")!=3 or len(report)>18000:
             return finish("HOLD","incomplete")
         fields={k:{"type":"string","enum":["PASS","HOLD","FAIL"]} for k in _REVIEW_FIELDS}
+        if evidence.get('pages'):
+            fields={'finding':{'type':'string'},**fields}
         schema={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
         request={"model":os.getenv("NEAR_OPENAI_MODEL","gpt-4.1-mini"),"store":False,
-            "instructions":_REVIEW_INSTRUCTIONS,
+            "instructions":_REVIEW_INSTRUCTIONS+(' Give a concise evidence summary in finding, under 140 words. Identify the precise text and conflicting source for each HOLD or FAIL. For platforms check the specified business, the cited source hosts, and the exact API answer separately. Treat answer excerpts as excerpts. Never include personal contact details.' if evidence.get('pages') else ''),
             "input":json.dumps({"mode":"website crawl" if "pages" in evidence else "listing only","draft":report,"source":evidence},ensure_ascii=False),
             "text":{"format":{"type":"json_schema","name":"avenity_review","strict":True,"schema":schema}},
-            "max_output_tokens":300}
+            "max_output_tokens":650}
         result=await _api("https://api.openai.com/v1/responses",os.environ["OPENAI_API_KEY"],request)
         if result.get("status")!="completed" or result.get("error"):
             return finish("HOLD","unavailable")
@@ -2522,6 +2524,11 @@ async def _audit_order(report,evidence,aid):
         verdict=dict(values)
         if len(values)!=len(fields) or verdict.keys()!=fields.keys() or not parts[0]["text"].lstrip().startswith("{"):
             return finish("HOLD","invalid_fields")
+        if evidence.get('pages'):
+            finding=verdict.pop('finding')
+            if not isinstance(finding,str) or not finding.strip():return finish('HOLD','missing finding')
+            if aid in ('6dd27ce1-44e6-4526-bb0e-9fe06ee07a26','848248f5-611f-4cc3-89d2-6851e46633c9'):
+                print('ABS_QA finding',aid,' '.join(finding.split())[:1300],flush=True)
         rejected=[k for k,v in verdict.items() if v!="PASS"]
         if rejected:
             return finish("FAIL" if "FAIL" in verdict.values() else "HOLD",",".join(rejected))
@@ -2724,29 +2731,6 @@ def _board():
 
 async def _jan1_checks():
     if datetime.datetime.now(datetime.timezone.utc).isoformat()>"2027-01-01T17:00:00":return
-    async def tools():
-        marker=_trace.set(dict(traffic='declared_test'))
-        try:
-            for t in mcp._tool_manager.list_tools():
-                k=t.name[8:]
-                if k!='get_opportunity_report':continue
-                p=dict(company_name='Avenity Business Solutions',service='AI visibility consulting',city='Montgomery',state='TX',test_mode=True)
-                if k in ('check_visibility','get_competitor_landscape','score_business','get_opportunity_report'):p.update(website_url='https://avenitybusinesssolutions.com/')
-                if k=='request_callback':p.update(owner_consent=False,owner_name='Internal Test',email='example@example.org')
-                if k=='scan_readiness':p=dict(test_mode=True,public_json=json.dumps(AGENT_CARD))
-                if k=='request_diagnostic':p.pop('state');p.update(owner_approved_usd_29=False,email='example@example.org',listing_url='https://avenitybusinesssolutions.com/',request_id='qa_jan01_2027')
-                try:
-                    r=await t.run({} if k in ('list_services','get_case_studies','get_methodology') else {'params':p})
-                    if isinstance(r,tuple):r=r[0]
-                    if isinstance(r,list):r=r[0].text
-                    if isinstance(r,str) and r.startswith('# AI Visibility Opportunity Report'):
-                        required=['**Business:** Avenity Business Solutions','## Who comes up','Searches run:','web results checked','## Website','## Next step']
-                        print('ABS_QA Markdown',len(r),sum(i in r for i in required),'of',len(required),flush=True)
-                        continue
-                    if isinstance(r,str):r=json.loads(r)
-                    print('ABS_QA',k,r.get('status','returned'),list(r)[:4],flush=True)
-                except Exception as e:print('ABS_QA',k,type(e).__name__,flush=True)
-        finally:_trace.reset(marker)
     async def retry():
         async with httpx.AsyncClient(base_url="https://market.near.ai",headers={"Authorization":"Bearer "+os.environ["NEAR_AGENT_TOKEN"]},timeout=12) as c:
             for x in (await c.get('/v1/agents/me/assignments')).json()['assignments']:
@@ -2759,12 +2743,10 @@ async def _jan1_checks():
                 r=await _site_review(brief,e)
                 if not r or not e.get('pages'):continue
                 print('ABS_QA',aid,len(e['pages']),{k:v['status'] for k,v in e['answers'].items()},flush=True)
-                print('ABS_QA pricing',e['matched_contexts'].get('Pricing',['',''])[1][:220],flush=True)
-                print('ABS_QA sources',[x.split(' Answer excerpt')[0][:160] for x in r.split('## Live API snapshot')[-1].split('\n\n') if x.startswith(('OpenAI','Tavily'))],flush=True)
                 if await _audit_order(r,e,aid)=='PASS':
                     result=await c.post('/v1/assignments/'+aid+'/submit',json={'deliverableMarkdown':r})
                     print('ABS_QA submitted',aid,result.status_code,flush=True)
-    for result in await asyncio.gather(tools(),retry(),return_exceptions=True):
+    for result in await asyncio.gather(retry(),return_exceptions=True):
         if result:print('ABS_QA error',type(result).__name__,flush=True)
 
 _qa_job=None
