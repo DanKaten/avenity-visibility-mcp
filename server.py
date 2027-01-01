@@ -2518,10 +2518,10 @@ async def _audit_order(report,evidence,aid):
             return finish("HOLD","incomplete")
         fields={k:{"type":"string","enum":["PASS","HOLD","FAIL"]} for k in _REVIEW_FIELDS}
         if evidence.get('pages'):
-            fields={'finding':{'type':'string'},**fields}
+            fields={'finding':{'type':'string'},**{'report_accuracy_'+k:{**v,'description':'Is the report accurate about '+k+'? A documented limitation is accurate when supported. Require evidence for any affirmative claim.'} for k,v in fields.items()}}
         schema={"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
         request={"model":os.getenv("NEAR_OPENAI_MODEL","gpt-4.1-mini"),"store":False,
-            "instructions":_REVIEW_INSTRUCTIONS+(' Give a concise evidence summary in finding, under 140 words. Identify the precise text and conflicting source for each HOLD or FAIL. For platforms check the specified business, the cited source hosts, and the exact API answer separately. Treat answer excerpts as excerpts. Never include personal contact details.' if evidence.get('pages') else ''),
+            "instructions":_REVIEW_INSTRUCTIONS+(' This is a factual accuracy check of a written diagnostic. Every decision answers whether the DRAFT truthfully reports its findings and limitations. Do not grade the website or whether the provider won the recommendation. Example: if the draft reports no confirmed recommendation and the answer does not recommend the target, those agree. If the draft says a number was seen but not called, require the number in the source and reject any claim of a successful phone call. Proposed fixes are future work. Verify exactly three relevant proposals, without asserting that they have already been implemented. HOLD any ambiguous, incomplete or unsupported assertion and FAIL any contradiction. Give a concise evidence summary in finding, under 140 words. Identify the precise text and conflicting source for each HOLD or FAIL. For platforms check the specified business, the cited source hosts, and the exact API answer separately. Treat answer excerpts as excerpts. Never include personal contact details.' if evidence.get('pages') else ''),
             "input":json.dumps({"mode":"website crawl" if "pages" in evidence else "listing only","draft":report,"source":evidence},ensure_ascii=False),
             "text":{"format":{"type":"json_schema","name":"avenity_review","strict":True,"schema":schema}},
             "max_output_tokens":650}
@@ -2540,7 +2540,7 @@ async def _audit_order(report,evidence,aid):
             if not isinstance(finding,str) or not finding.strip():return finish('HOLD','missing finding')
             if aid in ('6dd27ce1-44e6-4526-bb0e-9fe06ee07a26','848248f5-611f-4cc3-89d2-6851e46633c9'):
                 print('ABS_QA finding',aid,' '.join(finding.split())[:1300],flush=True)
-        rejected=[k for k,v in verdict.items() if v!="PASS"]
+        rejected=[k.removeprefix('report_accuracy_') for k,v in verdict.items() if v!="PASS"]
         if rejected:
             return finish("FAIL" if "FAIL" in verdict.values() else "HOLD",",".join(rejected))
         return finish("PASS","9/9")
