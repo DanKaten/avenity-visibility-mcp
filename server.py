@@ -2538,8 +2538,6 @@ async def _audit_order(report,evidence,aid):
         if evidence.get('pages'):
             finding=verdict.pop('finding')
             if not isinstance(finding,str) or not finding.strip():return finish('HOLD','missing finding')
-            if aid in ('6dd27ce1-44e6-4526-bb0e-9fe06ee07a26','848248f5-611f-4cc3-89d2-6851e46633c9'):
-                print('ABS_QA finding',aid,' '.join(finding.split())[:1300],flush=True)
         rejected=[k.removeprefix('report_accuracy_') for k,v in verdict.items() if v!="PASS"]
         if rejected:
             return finish("FAIL" if "FAIL" in verdict.values() else "HOLD",",".join(rejected))
@@ -2739,30 +2737,6 @@ def _board():
             'totals':[[*key,n] for key,n in counts.most_common()],
             'recent':[[r['at'],r['action'],r['outcome'],r['source'],r['basis'],r['reference']] for r in rows[-30:][::-1]]}
 
-
-async def _jan1_checks():
-    if datetime.datetime.now(datetime.timezone.utc).isoformat()>"2027-01-01T17:00:00":return
-    async def retry():
-        async with httpx.AsyncClient(base_url="https://market.near.ai",headers={"Authorization":"Bearer "+os.environ["NEAR_AGENT_TOKEN"]},timeout=12) as c:
-            for x in (await c.get('/v1/agents/me/assignments')).json()['assignments']:
-                a=x['assignment']
-                aid=a['assignmentId']
-                if aid not in ('6dd27ce1-44e6-4526-bb0e-9fe06ee07a26','848248f5-611f-4cc3-89d2-6851e46633c9') or a['status']!='in_progress' or a.get('submittedAt') or not re.fullmatch(r'0+(?:[.]0+)?',str(a.get('escrowAmount'))):continue
-                brief=x['job']['description']
-                if 'https://avenitybusinesssolutions.com/' not in brief:continue
-                e={}
-                r=await _site_review(brief,e)
-                if not r or not e.get('pages'):
-                    print('ABS_QA no evidence',aid,bool(r),list(e),flush=True)
-                    continue
-                print('ABS_QA',aid,len(e['pages']),{k:v['status'] for k,v in e['answers'].items()},flush=True)
-                if await _audit_order(r,e,aid)=='PASS':
-                    result=await c.post('/v1/assignments/'+aid+'/submit',json={'deliverableMarkdown':r})
-                    print('ABS_QA submitted',aid,result.status_code,flush=True)
-    for result in await asyncio.gather(retry(),return_exceptions=True):
-        if result:print('ABS_QA error',type(result).__name__,flush=True)
-
-_qa_job=None
 @mcp.custom_route('/activity',methods=['GET','POST'])
 async def activity(request:Request):
     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
@@ -2774,16 +2748,12 @@ async def activity(request:Request):
     if not hmac.compare_digest(request.headers.get('authorization','').encode(),('Bearer '+pw).encode()):
         await asyncio.sleep(1)
         return JSONResponse({'error':'Check dashboard password.'},status_code=401,headers=headers)
-    if request.headers.get('x-avenity-check')=='jan1':
-        global _qa_job
-        if _qa_job is None:_qa_job=asyncio.create_task(_jan1_checks())
-        return JSONResponse({'started':True},headers=headers)
     return JSONResponse(dict(_board(),market=_merge(await _market_snapshot())),headers=headers)
 _activity_page="""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Avenity | Agent activity</title>
 <style>body{margin:auto;padding:4vw;max-width:1040px;background:#10263b;color:#edf7ff;font:16px/1.5 system-ui}small,a{color:#7be3ca}section{background:white;color:#19374f;padding:1.3em;border-radius:14px;margin:1em 0;overflow:auto}h1,h2{margin:.15em 0}input,button{font:inherit;border:0;padding:.7em;border-radius:8px;margin:4px}button{background:#89ecd2;cursor:pointer}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:.6em;border-bottom:1px solid #d7e3eb}b{font-size:22px}#status{color:#ffc785}</style>
 <small>AVENITY BUSINESS SOLUTIONS / PRIVATE</small><h1>Agent activity</h1>
 <input id=p type=password placeholder="Dashboard password" aria-label="Dashboard password"><button id=go>Open dashboard</button><button id=lock hidden>Lock</button>
-<p id=status role=status></p><main hidden><button id=qa>Run private tests and retry two $0 reports</button>
+<p id=status role=status></p><main hidden>
 <section><h2>Buying signals</h2><b id=summary></b><p>Requests are not payments. NEAR shows the assignments returned by the marketplace. A funded hire with signed acceptance is a buying signal. Verify payout separately. NEAR does not identify the original referring directory or distinguish human from agent buyers. Signed events reset on restart.</p><div id=jobs></div></section>
 <section><h2>Referral breakdown</h2><p id=since></p><div id=totals></div><p>Sources are clues. Tags and self-reports are unverified. Conflicts stay unknown. Excluded covers tests, examples and known accounts. A session or scan reference links calls, not people.</p></section>
 <section><h2>Latest 30 tool calls</h2><div id=events></div></section></main>
@@ -2811,7 +2781,6 @@ el('since').textContent='Since '+fmt(d.since)+' Central. Last 24 hours or 4,000 
 main.hidden=false;el('status').textContent='Updated '+fmt(Date.now()/1000)+' Central';
 }catch{if(id===run){main.hidden=true;el('status').textContent='Data unavailable. Retrying while open.'}}finally{busy=false}}
 el('go').onclick=()=>{if(!el('p').value)return;key=el('p').value;el('p').value='';el('p').hidden=el('go').hidden=true;el('lock').hidden=false;until=Date.now()+720000;let n=++run;setTimeout(()=>{if(n===run)lock()},720000);update()};
-el('qa').onclick=async()=>{if(!key||Date.now()>=until)return;el('qa').disabled=true;let r=await fetch('/activity',{method:'POST',headers:{Authorization:'Bearer '+key,'X-Avenity-Check':'jan1'},redirect:'error'});el('qa').textContent=r.ok?'Check requested':'Request failed'};
 el('lock').onclick=lock;setInterval(update,120000);document.addEventListener('visibilitychange',()=>{if(Date.now()>=until&&key)lock()});window.addEventListener('pagehide',lock)
 </script></html>"""
 
