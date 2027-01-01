@@ -98,7 +98,7 @@ def _context(p=None):
     else: origin,basis='unknown','none'
     name=' '.join(str(getattr(p,'company_name','')).lower().split())
     traffic='unverified'
-    if getattr(p,'test_mode',False): traffic='declared_test'
+    if getattr(p,'test_mode',False) or (_trace.get() or {}).get('traffic')=='declared_test': traffic='declared_test'
     elif name and (_is_placeholder(name) or name in {'apex hvac','apex hvac solutions','example plumbing llc'}): traffic='likely_example'
     elif name in {'avenity business solutions','avenity mercantile','adora security'}: traffic='known_account'
     return _follow(dict(source=origin,basis=basis,traffic=traffic,reference='ABS-'+_uuid.uuid4().hex[:16]),p,req)
@@ -2289,6 +2289,8 @@ def _checked_signal(name,pattern,body):
             continue
         if re.match(r"\s+(?:(?:is|are|currently|temporarily|has been)\s+)*(?:not|unavailable|disabled|closed|excluded|unknown)\b",right,re.I):
             continue
+        if name=="Contact" and hit[0].startswith("http") and not re.search(r"/(?:contact|booking|schedule|quote|book)(?:[-/]|$)",hit[0],re.I):
+            continue
         if name=="Pricing":
             if re.search(r"\b(?:revenue|turnover|income|sales|budget|funding|earnings|savings)\b",left+" "+right.split(". ")[0][:28],re.I):
                 continue
@@ -2319,10 +2321,10 @@ def _review_listing(brief,brand=""):
         if hit:
             pos=hit.start()
             excerpt=body[max(0,pos-70):hit.end()+70]
-            excerpt=re.sub(r"[^\w .,()$@+-]"," ",excerpt)
+            excerpt=_safe_quote(excerpt)
             context=f"Character {pos+1} in normalized text. Matched wording — "+chr(96)+_safe_quote(hit[0])+chr(96)+" in "+chr(96)+excerpt+chr(96)
             if name=="Contact":
-                context+=" This identifies contact wording only. Reachability and ownership are untested."
+                context+=" This is a text match only. It may be a navigation link. Reachability and ownership are untested."
         if name=="Pricing" and hit and hit[0].lower().startswith("free "):
             context+=" Only the named introductory offer is described as free. Other fees are unverified."
             fix="Check whether the next step after the free offer costs anything. Ask for a written quote before approving paid work."
@@ -2385,13 +2387,13 @@ def _classify(answer,domain,sources,brand=""):
     if not answer.strip():
         return "No usable answer returned."
     cited=any(_domain(u)==domain for u in sources if isinstance(u,str) and u.startswith("https://"))
-    match=re.search(r"(?<![\w.-])(?:www\.)?"+re.escape(domain)+r"(?![\w.-])",answer,re.I)
-    status="Domain absent from this answer"
+    match=re.search(r"(?<![\w.-])(?:www\.)?"+re.escape(domain)+r"(?![\w-]|\.[\w-])",answer,re.I)
+    status="Exact domain not detected in answer text"
     excerpt=answer[:280]
     if brand and not match:
         mention=re.search(r"(?<!\w)"+re.escape(brand)+r"(?!\w)",answer,re.I)
         if mention:
-            status="Business name mentioned, domain absent and recommendation unconfirmed"
+            status="Business name mentioned, exact domain not detected in answer text and recommendation unconfirmed"
             excerpt=answer[max(0,mention.start()-85):mention.end()+150]
     if match:
         line=answer[:match.start()].split("\n")[-1]+answer[match.start():].split("\n")[0]
@@ -2434,7 +2436,8 @@ async def _answer_check(name,keyname,query,domain,brand,records=None):
             records[name]={"status":"returned","query":query,"answer":answer[:10000],"source_hosts":[_domain(u) for u in sources if isinstance(u,str) and u.startswith("https://")][:30]}
             if len(answer)>10000 or len(sources)>30:
                 raise ValueError("Evidence too long")
-        return name+" — "+_classify(answer,domain,sources,brand)
+        hosts=sorted({_domain(u) for u in sources if isinstance(u,str) and u.startswith("https://") and re.fullmatch(r"[a-z0-9.-]{1,100}",_domain(u))})
+        return name+" — "+_classify(answer,domain,sources,brand)+" Source domains (up to six): "+(", ".join(hosts[:6]) or "none")
     except Exception as e:
         if records is not None: records[name]={"status":"request failed"}
         print("near answer unavailable",name,type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
@@ -2445,7 +2448,7 @@ async def _site_review(brief,evidence=None):
         evidence={}
     records={}
     evidence["listing"]=re.split(r"(?im)^\s*full listing text\s*:",brief,maxsplit=1)[-1][:40000]
-    fallback=_review_listing(brief)
+    fallback=_review_listing(brief) if re.search(r"(?im)^\s*full listing text\s*:",brief) or not re.search(r"(?im)^\s*(?:public listing url:|https://)",brief) else None
     m=re.search(r"(?im)^[ \t]*(?:public listing url:[ \t]*)?(https://\S+)[ \t]*$",brief)
     url=_public_site(m[1]) if m else ""
     if not url:
@@ -2462,11 +2465,18 @@ async def _site_review(brief,evidence=None):
     pages,*answers=await asyncio.gather(_pages(url),*checks)
     if not pages:
         return fallback and fallback+"\n\nWebsite crawl unsuccessful. No website findings or AI placement claimed."
-    report=_review_listing("Full listing text: "+" ".join(pages.values()),brand)
+    report=_review_listing("Full listing text: "+". ".join(pages.values()),brand)
     if not report:
         return fallback
     evidence.clear()
-    evidence.update(pages=pages,answers=records,business=brand,domain=domain)
+    evidence.update(business=brand,domain=domain,answers=records,pages=pages)
+    evidence["matched_contexts"]={}
+    for label,pattern,*_ in _NEAR_RULES:
+        for url,text in pages.items():
+            match=_checked_signal(label,pattern,text)
+            if match:
+                evidence["matched_contexts"][label]=[url,text[max(0,match.start()-110):match.end()+110]]
+                break
     report=report.replace("This review covers the supplied text only and does not measure search rankings or live AI answers.","These checks cover extracted website text. The separate answer check below uses a buyer query.")
     report+="\n\n## Public pages read • "+datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     for link,body in pages.items():
