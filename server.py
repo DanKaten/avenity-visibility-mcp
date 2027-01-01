@@ -2377,6 +2377,17 @@ async def _pages(url):
                 continue
             if link and _domain(link)==_domain(url) and len(content)>65:
                 pages[link]=content
+        if not any(urlsplit(u).path.rstrip('/')==urlsplit(url).path.rstrip('/') for u in pages) and _public_site(url) and not re.search(r"/(?:privacy|terms|cookies?|legal|disclaimer|blog|admin|login|checkout|cart|account|logout)(?:[-./_]|$)",url,re.I):
+            try:
+                extra=await _api("https://api.tavily.com/extract",os.environ["TAVILY_API_KEY"],{"urls":[url],"format":"text","timeout":12})
+                for page in extra.get("results",[])[:1]:
+                    u=_public_site(page.get("url",""))
+                    text=" ".join((page.get("raw_content") or "").split())[:9500]
+                    if u and _domain(u)==_domain(url) and urlsplit(u).path.rstrip('/')==urlsplit(url).path.rstrip('/') and len(text)>65:
+                        pages={u:text,**dict(list(pages.items())[:3])}
+            except Exception as exc:
+                print("near extract unavailable",type(exc).__name__,flush=True)
+        if not pages:print('near crawl empty',flush=True)
         return pages
     except Exception as e:
         print("near crawl unavailable",type(e).__name__,getattr(getattr(e,"response",None),"status_code",None),flush=True)
@@ -2741,7 +2752,9 @@ async def _jan1_checks():
                 if 'https://avenitybusinesssolutions.com/' not in brief:continue
                 e={}
                 r=await _site_review(brief,e)
-                if not r or not e.get('pages'):continue
+                if not r or not e.get('pages'):
+                    print('ABS_QA no evidence',aid,bool(r),list(e),flush=True)
+                    continue
                 print('ABS_QA',aid,len(e['pages']),{k:v['status'] for k,v in e['answers'].items()},flush=True)
                 if await _audit_order(r,e,aid)=='PASS':
                     result=await c.post('/v1/assignments/'+aid+'/submit',json={'deliverableMarkdown':r})
